@@ -1,3 +1,9 @@
+> **MoritzEdit Neo is documentation-only preparation.** This repository is a
+> fork of [MoritzEdit](https://github.com/MadeByMoritz/MoritzEdit). The
+> existing TUI editor and `mzed` CLI remain intact; a separate VS-Code-like
+> GUI has **not** been implemented. See [the Neo project plan](docs/NEO-PLAN.md)
+> and [repository working instructions](AGENTS.md).
+
 # MoritzEdit
 
 Cool vibecoded editor with some features like Midnight Commander and nano: two folders side by side, and a simple text editor that opens when you press Enter on a file. Everything runs in the terminal, on Linux and on Windows (cmd and PowerShell). The command is `mzed`; `mzedit` works as well.
