@@ -17,6 +17,7 @@ path = "src/main.rs"
 orbit-kit.workspace = true
 orbit-i18n.workspace = true
 orbit-term.workspace = true
+komet.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 rustix.workspace = true

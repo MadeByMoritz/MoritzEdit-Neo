@@ -5,6 +5,7 @@
 
 mod colors;
 mod commands;
+mod guess;
 mod icons;
 mod lang;
 mod services;
@@ -41,7 +42,11 @@ pub fn with_rt<R>(
     me: WidgetId,
     f: impl FnOnce(&mut Workbench, &mut Cx<'_>) -> R,
 ) -> Option<R> {
-    rt.ui(win)?.with_widget::<Workbench, R>(me, f)
+    rt.ui(win)?.with_widget::<Workbench, R>(me, |wb, cx| {
+        let r = f(wb, cx);
+        wb.settle(cx);
+        r
+    })
 }
 
 struct Args {
@@ -123,6 +128,7 @@ fn main() {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     orbit_i18n::add_catalog(orbit_kit::CATALOG_EN);
+    orbit_i18n::add_catalog(komet::CATALOG_EN);
     orbit_i18n::add_catalog(CATALOG_EN);
 
     let paths = Paths::new();
@@ -321,6 +327,21 @@ fn open_main(
             ActionKind::PopupClosed => return,
             _ => return,
         };
+        // Komet's terminal views report output, titles and exits, and
+        // zoom with Ctrl and the wheel.
+        if cmd == komet::view::EVENT_ACTION {
+            let _ = with_rt(rt, win, me, wb::terminal::drain_all);
+            return;
+        }
+        if let Some(points) = cmd.strip_prefix(komet::view::ZOOM_ACTION) {
+            let step = points.parse::<f32>().ok();
+            let _ = with_rt(rt, win, me, |wb, cx| {
+                if let Some(s) = step {
+                    wb::terminal::zoom(wb, cx, Some(s));
+                }
+            });
+            return;
+        }
         let rebuild = with_rt(rt, win, me, |wb, cx| {
             let (id, arg) = match cmd.split_once('|') {
                 Some((i, a)) => (i.to_owned(), Some(serde_json::Value::from(a))),
@@ -424,15 +445,38 @@ fn screenshot(paths: Paths, state: State, args: Args, out: &std::path::Path) {
         if files.is_empty() {
             wb::files::startup(wb, cx, false);
         }
+        wb.settle(cx);
         for c in &args.shot_commands {
             let (cmd, arg) = match c.split_once('|') {
                 Some((a, b)) => (a.to_owned(), Some(serde_json::Value::from(b))),
                 None => (c.clone(), None),
             };
             wb.run(cx, &cmd, arg);
+            wb.settle(cx);
         }
+        // One round of the timers: language detection and the like.
+        wb.tick(cx);
+        wb.settle(cx);
     });
     app.render();
+    // Terminals get a moment to start and print their prompt.
+    let has_term = app
+        .widget::<Workbench>(id)
+        .is_some_and(|w| !w.panel.terminals.is_empty());
+    if has_term {
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            app.with_widget::<Workbench, _>(id, |wb, cx| {
+                for t in &mut wb.panel.terminals {
+                    t.view.on_readable(cx);
+                }
+                wb::terminal::drain_all(wb, cx);
+                wb.settle(cx);
+                cx.request_paint();
+            });
+            app.render();
+        }
+    }
     // A second frame: lazy colouring and layout settle.
     app.with_widget::<Workbench, _>(id, |_, cx| cx.request_paint());
     app.render();

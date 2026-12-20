@@ -361,10 +361,11 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
         }
         "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => {
             let cut = cmd == "editor.action.clipboardCutAction";
+            if let Some((v, _)) = wb.active_text() {
+                v.select_mode = false;
+            }
             if wb.focus == Focus::Panel {
-                if let Some(s) = terminal::selection(wb) {
-                    cx.set_clipboard(s);
-                }
+                terminal::copy(wb, cx);
                 return;
             }
             if wb.focus == Focus::Sidebar && wb.view == View::Explorer {
@@ -406,7 +407,7 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
                 return;
             };
             if wb.focus == Focus::Panel {
-                terminal::paste(wb, &text);
+                terminal::paste(wb, cx, &text);
                 return;
             }
             if wb.focus == Focus::Sidebar && wb.view == View::Explorer {
@@ -530,6 +531,120 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
             with_edit(wb, cx, |d, s| edit::move_lines(d, s, false))
         }
         "editor.action.deleteLines" => with_edit(wb, cx, edit::delete_lines),
+        "moritzedit.chooseKeymap" => {
+            let cur = wb.settings.str("moritzedit.keymap");
+            let items = vec![
+                Item {
+                    label: tr("VS Code").to_owned(),
+                    detail: tr("Strg+O öffnet, Strg+X schneidet aus, Strg+W schließt, Strg+F sucht.")
+                        .to_owned(),
+                    cmd: "moritzedit.setKeymap|vscode".into(),
+                    checked: cur == "vscode",
+                    ..Item::default()
+                },
+                Item {
+                    label: tr("mzed").to_owned(),
+                    detail: tr("Strg+O speichert unter, Strg+X schließt, Strg+K schneidet die Zeile aus, Strg+W sucht, Strg+A beginnt eine Auswahl.")
+                        .to_owned(),
+                    cmd: "moritzedit.setKeymap|mzed".into(),
+                    checked: cur == "mzed",
+                    ..Item::default()
+                },
+            ];
+            quick::pick(wb, tr("Tastenbelegung im Editor"), "", items);
+        }
+        "moritzedit.setKeymap" => {
+            if let Some(k) = a.filter(|k| k == "vscode" || k == "mzed") {
+                set_setting(wb, "moritzedit.keymap", Value::from(k.clone()));
+                wb.status_message(tr!("Tastenbelegung: {k}", k = k));
+            }
+        }
+        "moritzedit.selectionMode" => {
+            let Some((v, d)) = wb.active_text() else {
+                return;
+            };
+            if v.select_mode {
+                // Twice: everything.
+                v.select_mode = false;
+                let n = d.doc.len_chars();
+                v.set_sels(vec![Sel::new(0, n)], &d.doc);
+            } else {
+                v.select_mode = true;
+                wb.status_message(
+                    tr("Auswahl: Pfeiltasten erweitern sie, Strg+C kopiert, Strg+K schneidet aus, Esc beendet.")
+                        .to_owned(),
+                );
+            }
+        }
+        "moritzedit.cutLine" => cut_line(wb, cx),
+        "moritzedit.insertFile" => match a {
+            Some(path) if !path.is_empty() => {
+                let path = PathBuf::from(path.trim());
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        with_edit(wb, cx, |d, s| {
+                            edit::replace_selections(d, s, &[text], EditKind::Other)
+                        });
+                    }
+                    Err(e) => wb.error(tr!("Datei konnte nicht gelesen werden: {e}", e = e)),
+                }
+            }
+            _ => {
+                let dir = wb
+                    .active_path()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .or_else(|| wb.folder().map(Path::to_path_buf))
+                    .map(|p| format!("{}/", p.display()))
+                    .unwrap_or_default();
+                quick::prompt(
+                    wb,
+                    tr("Datei einfügen"),
+                    tr("Pfad der Datei"),
+                    &dir,
+                    "moritzedit.insertFile",
+                );
+            }
+        },
+        "moritzedit.toggleLineNumbers" => {
+            let on = wb.settings.str("editor.lineNumbers") != "off";
+            set_setting(
+                wb,
+                "editor.lineNumbers",
+                Value::from(if on { "off" } else { "on" }),
+            );
+        }
+        "cursorEnd" | "cursorHome" => {
+            let sym = if cmd == "cursorEnd" {
+                orbit_kit::event::Keysym::END
+            } else {
+                orbit_kit::event::Keysym::HOME
+            };
+            let k = orbit_kit::event::KeyEvent::press(sym, orbit_kit::event::Modifiers::default());
+            editor_input::key(wb, cx, &k);
+        }
+        "type" => {
+            // VS Code's {"text": …}, used by keybindings and extensions.
+            let text = args
+                .as_ref()
+                .and_then(|v| v.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(a);
+            if let Some(t) = text {
+                let t = t.replace("\\n", "\n").replace("\\t", "\t");
+                // Line breaks indent like the Enter key.
+                for (i, part) in t.split('\n').enumerate() {
+                    if i > 0 {
+                        files::guess_languages(wb);
+                        with_edit(wb, cx, |d, s| edit::newline(d, s));
+                    }
+                    if !part.is_empty() {
+                        editor_input::type_text(wb, cx, part);
+                    }
+                }
+            }
+        }
         "editor.action.insertLineAfter" => with_edit(wb, cx, |d, s| edit::insert_line(d, s, false)),
         "editor.action.insertLineBefore" => with_edit(wb, cx, |d, s| edit::insert_line(d, s, true)),
         "editor.action.joinLines" => with_edit(wb, cx, edit::join_lines),
@@ -1428,7 +1543,8 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
                 }
                 wb.panel.visible = true;
                 wb.panel.tab = PanelTab::Terminal;
-                terminal::send_text(wb, &format!("{t}\n"));
+                terminal::sync(wb, cx, false);
+                terminal::send_text(wb, cx, &format!("{t}\n"));
             }
         }
         // --- terminal -----------------------------------------------------
@@ -1458,25 +1574,68 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
                 wb.focus = Focus::Editor;
             }
         }
-        "workbench.action.terminal.clear" => terminal::send_text(wb, "\x0c"),
+        "workbench.action.terminal.clear" => terminal::send_text(wb, cx, "\x0c"),
         "workbench.action.terminal.copySelection" => {
-            if let Some(s) = terminal::selection(wb) {
-                cx.set_clipboard(s);
-            }
+            terminal::copy(wb, cx);
         }
         "workbench.action.terminal.paste" => {
             if let Some(t) = cx.clipboard() {
-                terminal::paste(wb, &t);
+                terminal::paste(wb, cx, &t);
             }
         }
-        "workbench.action.terminal.selectAll" => {
-            if let Some(s) = terminal::active(wb).and_then(|t| t.session.as_mut()) {
-                let term = s.terminal_mut();
-                let rows = term.size().rows;
-                let cols = term.size().cols;
-                let top = term.view_point(0, 0);
-                let bottom = term.view_point(rows.saturating_sub(1), cols.saturating_sub(1));
-                term.select_range(top, bottom);
+        "workbench.action.terminal.selectAll" => terminal::select_all(wb, cx),
+        "workbench.action.terminal.focusFind" => {
+            let last = wb.panel.term_find.clone();
+            crate::wb::quick::prompt(
+                wb,
+                tr("Im Terminal suchen"),
+                tr("Suchbegriff"),
+                &last,
+                "workbench.action.terminal.findNext",
+            );
+        }
+        "workbench.action.terminal.findNext" | "workbench.action.terminal.findPrevious" => {
+            let back = cmd.ends_with("Previous");
+            match a.filter(|s| !s.is_empty()) {
+                Some(needle) => {
+                    wb.panel.term_find = needle.to_owned();
+                    if !terminal::find_fresh(wb, cx, &needle) {
+                        wb.status_message(tr!("„{n}“ nicht gefunden", n = needle));
+                    }
+                }
+                None => {
+                    let needle = wb.panel.term_find.clone();
+                    if !needle.is_empty() && !terminal::find_next(wb, cx, &needle, back) {
+                        wb.status_message(tr!("„{n}“ nicht gefunden", n = needle));
+                    }
+                }
+            }
+        }
+        "workbench.action.terminal.hideFind" => terminal::clear_search(wb, cx),
+        "workbench.action.terminal.sendSequence" => {
+            // VS Code passes {"text": …}; a plain string works too.
+            let text = args
+                .as_ref()
+                .and_then(|v| v.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or(a);
+            if let Some(text) = text {
+                let text = text.replace("\\n", "\n").replace("\\r", "\r");
+                terminal::sync(wb, cx, false);
+                terminal::send_text(wb, cx, &text);
+            }
+        }
+        "moritzedit.openKometSettings" => {
+            if let Some(path) = komet::config::default_path() {
+                if !path.exists() {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(&path, komet::config::DEFAULT_FILE);
+                }
+                files::open_path(wb, cx, &path, false, None);
+                wb.focus = Focus::Editor;
             }
         }
         "workbench.action.terminal.focusNext" | "workbench.action.terminal.focusPrevious" => {
@@ -1491,18 +1650,10 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
         }
         "workbench.action.terminal.scrollUp" | "workbench.action.terminal.scrollDown" => {
             let d = if cmd.ends_with("Up") { 1 } else { -1 };
-            if let Some(s) = terminal::active(wb).and_then(|t| t.session.as_mut()) {
-                s.terminal_mut().scroll_lines(d);
-            }
+            terminal::scroll_lines(wb, cx, d);
         }
         "workbench.action.terminal.scrollToTop" | "workbench.action.terminal.scrollToBottom" => {
-            if let Some(s) = terminal::active(wb).and_then(|t| t.session.as_mut()) {
-                if cmd.ends_with("Top") {
-                    s.terminal_mut().scroll_to_top();
-                } else {
-                    s.terminal_mut().scroll_to_bottom();
-                }
-            }
+            terminal::scroll_end(wb, cx, cmd.ends_with("Top"));
         }
         "workbench.action.terminal.openNativeConsole" => {
             let dir = wb
@@ -1576,6 +1727,9 @@ pub fn set_setting(wb: &mut Workbench, key: &str, value: Value) {
     wb.apply_settings();
     if key == "workbench.colorTheme" {
         wb.update_terminal_colors();
+    }
+    if key == "moritzedit.keymap" {
+        files::reload_config(wb);
     }
 }
 
@@ -1874,4 +2028,40 @@ fn editors_picker(wb: &mut Workbench, mru: bool) {
             q.selected = 1.min(q.items.len().saturating_sub(1));
         }
     }
+}
+
+/// mzed's Ctrl+K: cuts the selection, or the current line; lines cut one
+/// after another without other changes collect in the clipboard.
+fn cut_line(wb: &mut Workbench, cx: &mut Cx<'_>) {
+    let has_sel = wb
+        .active_text()
+        .is_some_and(|(v, _)| v.sels.iter().any(|s| !s.is_empty()));
+    if has_sel {
+        if let Some((v, _)) = wb.active_text() {
+            v.select_mode = false;
+        }
+        wb.cut_collect = None;
+        run(wb, cx, "editor.action.clipboardCutAction", None);
+        return;
+    }
+    let Some((v, d)) = wb.active_text() else {
+        return;
+    };
+    let doc_id = v.doc;
+    let line = d.doc.char_to_line(v.primary_sel().head);
+    let mut text = d.doc.line(line);
+    if line + 1 < d.doc.len_lines() || !text.is_empty() {
+        text.push('\n');
+    }
+    let collect = wb.cut_collect.as_ref().is_some_and(|(id, version, _)| {
+        *id == doc_id && Some(*version) == wb.docs.get(&doc_id).map(|e| e.doc.version)
+    });
+    let clip = match (&wb.cut_collect, collect) {
+        (Some((_, _, before)), true) => format!("{before}{text}"),
+        _ => text,
+    };
+    with_edit(wb, cx, edit::delete_lines);
+    cx.set_clipboard(clip.clone());
+    let version = wb.docs.get(&doc_id).map_or(-1, |e| e.doc.version);
+    wb.cut_collect = Some((doc_id, version, clip));
 }

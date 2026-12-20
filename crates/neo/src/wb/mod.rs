@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use orbit_i18n::tr;
-use orbit_kit::event::{KeyEvent, Keysym, MouseButton, ScrollDelta};
+use orbit_kit::event::{KeyEvent, MouseButton, ScrollDelta};
 use orbit_kit::geom::{Point, Rect, Size};
 use orbit_kit::painter::Painter;
 use orbit_kit::wayland::{Poster, Runtime, Sender, Window};
@@ -109,6 +109,9 @@ pub struct DocEntry {
     pub git_base: Option<String>,
     pub saved_version: i64,
     pub autosave_at: Option<Instant>,
+    /// The language follows the content (new files, files without a known
+    /// type) until the user picks one; the version last looked at.
+    pub guess: Option<i64>,
 }
 
 /// What an editor tab shows.
@@ -268,6 +271,13 @@ pub struct Workbench {
     pub zoom: f32,
     pub editor_zoom: f32,
     pub window_active: bool,
+    /// Rest of small scroll steps for lists that move by rows.
+    pub scroll_rest: f32,
+    /// File of the active editor at the last settle, for the explorer.
+    pub last_active: Option<PathBuf>,
+    /// Lines cut with mzed's Ctrl+K: document, its version after the cut
+    /// and the text so far.
+    pub cut_collect: Option<(u64, i64, String)>,
     pub scale: f32,
     pub context: Option<overlay::ContextMenu>,
     pub tooltip: Option<(String, Point)>,
@@ -298,7 +308,7 @@ pub const MIN_PANEL: f32 = 80.0;
 impl Workbench {
     pub fn new(paths: Paths, state: State, folder: Option<PathBuf>) -> Self {
         let settings = Settings::load(&paths, folder.as_deref());
-        let (keymap, _) = Keymap::load(&paths.keybindings());
+        let (keymap, _) = Keymap::load(&paths.keybindings(), &settings.str("moritzedit.keymap"));
         let colors = Colors::for_name(&settings.str("workbench.colorTheme"));
         let syn_theme = build_theme(colors.kind, colors.editor_fg, colors.editor_bg);
         let m = Metrics::new(
@@ -359,6 +369,9 @@ impl Workbench {
             zoom: 0.0,
             editor_zoom: 0.0,
             window_active: true,
+            scroll_rest: 0.0,
+            last_active: None,
+            cut_collect: None,
             scale: 1.0,
             context: None,
             tooltip: None,
@@ -831,6 +844,40 @@ impl Workbench {
         }
     }
 
+    /// After anything changed: the terminal view follows the panel's place
+    /// and the focus.
+    pub fn settle(&mut self, cx: &mut Cx<'_>) {
+        self.window_active = cx.window_active();
+        self.compute_regions();
+        terminal::sync(self, cx, false);
+        self.follow_active_editor();
+    }
+
+    /// The explorer marks the file of the active editor; once no editor
+    /// shows it any more, the mark goes away.
+    fn follow_active_editor(&mut self) {
+        let active = self.active_path();
+        if active == self.last_active {
+            return;
+        }
+        let old = std::mem::replace(&mut self.last_active, active.clone());
+        let reveal = self.settings.bool("explorer.autoReveal");
+        match active {
+            Some(p) if reveal => {
+                if self.explorer.reveal(&p).is_some() {
+                    sidebar::ensure_visible(self);
+                } else {
+                    self.explorer.selected.clear();
+                }
+            }
+            _ => {
+                if old.is_some() && self.explorer.selected == old.into_iter().collect::<Vec<_>>() {
+                    self.explorer.selected.clear();
+                }
+            }
+        }
+    }
+
     pub fn status_message(&mut self, text: String) {
         self.panel.status_text = Some((text, Instant::now()));
     }
@@ -991,6 +1038,10 @@ impl Workbench {
         // Most hover effects are cheap enough to repaint for.
         cx.request_paint();
         editor_input::hover(self, cx, pos);
+        if self.quick.is_none() && self.context.is_none() {
+            // Links under the pointer in the terminal.
+            terminal::hover(self, cx, pos);
+        }
         let mut tip = None;
         for (r, t) in self.status_hits.clone() {
             if r.contains(pos) && !t.is_empty() {
@@ -1024,21 +1075,42 @@ impl Workbench {
 
     fn on_scroll(&mut self, cx: &mut Cx<'_>, pos: Point, delta: ScrollDelta) {
         cx.request_paint();
-        let (dx, dy) = match delta {
-            ScrollDelta::Lines { x, y } => (x * 3.0 * self.m.line_h, y * 3.0 * self.m.line_h),
-            ScrollDelta::Pixels { x, y } => (x, y),
+        // Speed and direction are the desktop's: Orbit applies the user's
+        // wheel and touchpad settings before the event arrives. A wheel
+        // step goes as far as in every Orbit program; the kit reports
+        // "down" as positive, the views below count "up" as positive.
+        let step = cx.theme().metrics.wheel_step;
+        let (dx, dy, wheel) = match delta {
+            ScrollDelta::Lines { x, y } => (-x * step, -y * step, true),
+            ScrollDelta::Pixels { x, y } => (-x, -y, false),
         };
         if self.quick.is_some() {
+            let dy = self.rest_steps(dy);
             quick::scroll(self, dy);
             return;
         }
         if self.regions.sidebar.contains(pos) {
             sidebar::scroll(self, pos, dy);
         } else if self.regions.panel.contains(pos) {
-            panel::scroll(self, cx, pos, dy);
+            panel::scroll(self, cx, pos, dy, delta);
         } else if self.regions.editor.contains(pos) {
-            editor_input::scroll(self, cx, pos, dx, dy);
+            if self.active_dual().is_some() {
+                let dy = self.rest_steps(dy);
+                editor_input::scroll(self, cx, pos, dx, dy, wheel);
+            } else {
+                editor_input::scroll(self, cx, pos, dx, dy, wheel);
+            }
         }
+    }
+
+    /// Lists that move by whole rows keep what is left of small touchpad
+    /// steps for the next event.
+    fn rest_steps(&mut self, dy: f32) -> f32 {
+        let row = 22.0;
+        let total = self.scroll_rest + dy;
+        let whole = (total / row).trunc() * row;
+        self.scroll_rest = total - whole;
+        whole
     }
 
     /// Cursor shape for the pointer position.
@@ -1076,8 +1148,10 @@ impl Workbench {
                 }
             }
         }
-        if self.regions.panel.contains(pos) && self.panel.tab == panel::PanelTab::Terminal {
-            return CursorShape::Text;
+        if self.quick.is_none() && self.context.is_none() {
+            if let Some(c) = terminal::cursor(self, pos) {
+                return c;
+            }
         }
         CursorShape::Default
     }
@@ -1147,6 +1221,7 @@ impl Workbench {
             cx.request_paint();
         }
         files::autosave_tick(self, cx);
+        files::guess_languages(self);
         editor_input::hover_tick(self, cx);
         lsp_ui::tick(self, cx);
         self.tasks.tick();
@@ -1174,6 +1249,7 @@ impl Widget for Workbench {
         self.scale = cx.scale();
         self.window_active = cx.window_active();
         self.compute_regions();
+        terminal::sync(self, cx, true);
     }
 
     fn paint(&mut self, p: &mut Painter<'_>, pcx: &PaintCx) {
@@ -1204,6 +1280,39 @@ impl Widget for Workbench {
     }
 
     fn event(&mut self, cx: &mut Cx<'_>, event: WidgetEvent) -> Response {
+        let r = self.event_inner(cx, event);
+        self.settle(cx);
+        r
+    }
+
+    fn animate(&mut self, cx: &mut Cx<'_>, now: Instant) -> bool {
+        let term = terminal::animate(self, cx, now);
+        let glide = editor_input::animate(self, cx, now);
+        term || glide
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn accepts_drop(&self, payload: &orbit_kit::widget::DragPayload) -> bool {
+        payload.mime == orbit_kit::widget::URI_LIST_MIME || payload.mime == "text/plain"
+    }
+
+    fn cursor(&self, pos: Point) -> CursorShape {
+        self.cursor_at(pos)
+    }
+
+    fn ime_cursor(&self) -> Option<Rect> {
+        if self.focus == Focus::Panel {
+            return terminal::ime_cursor(self);
+        }
+        self.editor_ime_cursor()
+    }
+}
+
+impl Workbench {
+    fn event_inner(&mut self, cx: &mut Cx<'_>, event: WidgetEvent) -> Response {
         match event {
             WidgetEvent::Key(k) => {
                 if self.on_key(cx, k) {
@@ -1213,7 +1322,11 @@ impl Widget for Workbench {
                 }
             }
             WidgetEvent::Ime(orbit_kit::event::ImeEvent::Commit(text)) => {
-                editor_input::type_text(self, cx, &text);
+                if self.focus == Focus::Panel && self.panel.tab == panel::PanelTab::Terminal {
+                    terminal::ime_commit(self, cx, &text);
+                } else {
+                    editor_input::type_text(self, cx, &text);
+                }
                 Response::Handled
             }
             WidgetEvent::Ime(_) => Response::Handled,
@@ -1261,19 +1374,7 @@ impl Widget for Workbench {
         }
     }
 
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_drop(&self, payload: &orbit_kit::widget::DragPayload) -> bool {
-        payload.mime == orbit_kit::widget::URI_LIST_MIME || payload.mime == "text/plain"
-    }
-
-    fn cursor(&self, pos: Point) -> CursorShape {
-        self.cursor_at(pos)
-    }
-
-    fn ime_cursor(&self) -> Option<Rect> {
+    fn editor_ime_cursor(&self) -> Option<Rect> {
         if self.focus != Focus::Editor || self.quick.is_some() {
             return None;
         }

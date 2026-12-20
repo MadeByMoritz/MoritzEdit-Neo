@@ -192,7 +192,7 @@ pub fn filter_completion(v: &mut TextView, word: &str) {
 
 /// Insert the chosen completion item.
 pub fn accept_completion(wb: &mut Workbench, cx: &mut Cx<'_>) {
-    let Some((v, d)) = wb.active_text() else {
+    let Some((v, _)) = wb.active_text() else {
         return;
     };
     let Some(comp) = v.completion.take() else {
@@ -521,9 +521,9 @@ pub fn pre_key(wb: &mut Workbench, cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
         return true;
     }
     let m = k.mods;
-    let Some((v, d)) = wb.active_text() else {
+    if wb.active_text().is_none() {
         return false;
-    };
+    }
     // Rename box.
     if lsp_ui::rename_active(wb) {
         return lsp_ui::rename_key(wb, cx, k);
@@ -582,7 +582,7 @@ pub fn pre_key(wb: &mut Workbench, cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
             return true;
         }
     }
-    let Some((v, d)) = wb.active_text() else {
+    let Some((v, _)) = wb.active_text() else {
         return false;
     };
     // Snippet placeholders.
@@ -697,6 +697,39 @@ pub fn key(wb: &mut Workbench, cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
     if crate::wb::pages::key(wb, cx, k) {
         return true;
     }
+    if k.keysym.is_enter() {
+        // The new line indents by the language, so it must be known now
+        // and not only at the next timer round.
+        crate::wb::files::guess_languages(wb);
+    }
+    // mzed's selection mode: arrow keys extend, Esc ends, typing ends it.
+    let mut sticky = k.clone();
+    if let Some((v, d)) = wb.active_text() {
+        if v.select_mode {
+            let nav = matches!(
+                k.keysym,
+                Keysym::UP
+                    | Keysym::DOWN
+                    | Keysym::LEFT
+                    | Keysym::RIGHT
+                    | Keysym::HOME
+                    | Keysym::END
+                    | Keysym::PAGE_UP
+                    | Keysym::PAGE_DOWN
+            );
+            if k.keysym == Keysym::ESCAPE {
+                v.select_mode = false;
+                let head = v.primary_sel().head;
+                v.set_sels(vec![Sel::caret(head)], &d.doc);
+                return true;
+            } else if nav {
+                sticky.mods.shift = true;
+            } else if !k.mods.ctrl && !k.mods.alt {
+                v.select_mode = false;
+            }
+        }
+    }
+    let k = &sticky;
     let lang = match wb.active_text() {
         Some((_, d)) => d.doc.lang.clone(),
         None => return false,
@@ -1201,7 +1234,7 @@ pub fn release(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, _button: MouseBu
     }
 }
 
-pub fn scroll(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, dx: f32, dy: f32) {
+pub fn scroll(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, dx: f32, dy: f32, glide: bool) {
     let wheel_zoom = wb.settings.bool("editor.mouseWheelZoom");
     let ctrl = cx.mods().ctrl;
     let shift = cx.mods().shift;
@@ -1219,15 +1252,26 @@ pub fn scroll(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, dx: f32, dy: f32)
             continue;
         }
         if let Some((v, _)) = view_at(wb, gi) {
+            v.hover = None;
             if shift {
                 v.scroll_x = (v.scroll_x - dy).max(0.0);
+                v.clamp_scroll(true);
+            } else if glide && dx == 0.0 {
+                // A wheel step glides like the scroll areas of Orbit.
+                let from = v.scroll_y;
+                let base = v.glide.map_or(from, |g| g.1);
+                v.scroll_y = (base - dy).max(0.0);
+                v.clamp_scroll(true);
+                let to = v.scroll_y;
+                v.scroll_y = from;
+                v.glide = Some((from, to, Instant::now(), from));
+                cx.animate();
             } else {
+                v.glide = None;
                 v.scroll_y = (v.scroll_y - dy).max(0.0);
                 v.scroll_x = (v.scroll_x - dx).max(0.0);
+                v.clamp_scroll(true);
             }
-            v.hover = None;
-            let sb = true;
-            v.clamp_scroll(sb);
         } else if matches!(
             wb.groups[gi].active_tab().map(|t| &t.content),
             Some(Content::Dual(_))
@@ -1417,4 +1461,37 @@ pub fn show_completion(wb: &mut Workbench, items: Vec<CompletionItem>) {
         details: false,
     });
     filter_completion(v, &word);
+}
+
+/// One frame of the wheel glides; true while one still runs.
+pub fn animate(wb: &mut Workbench, cx: &mut Cx<'_>, now: Instant) -> bool {
+    let dur = cx.theme().fast().as_secs_f32().max(0.05);
+    let mut running = false;
+    for g in &mut wb.groups {
+        for t in &mut g.tabs {
+            let Content::Text(v) = &mut t.content else {
+                continue;
+            };
+            let Some((from, to, start, last)) = v.glide else {
+                continue;
+            };
+            if (v.scroll_y - last).abs() > 0.5 {
+                // Something else moved the view (caret, search): it wins.
+                v.glide = None;
+                continue;
+            }
+            let k = (now.saturating_duration_since(start).as_secs_f32() / dur).min(1.0);
+            let ease = 1.0 - (1.0 - k).powi(3);
+            v.scroll_y = from + (to - from) * ease;
+            if k >= 1.0 {
+                v.scroll_y = to;
+                v.glide = None;
+            } else {
+                v.glide = Some((from, to, start, v.scroll_y));
+                running = true;
+            }
+            cx.request_paint();
+        }
+    }
+    running
 }

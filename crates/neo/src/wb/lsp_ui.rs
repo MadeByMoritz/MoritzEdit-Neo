@@ -2074,8 +2074,7 @@ pub fn task_finished(wb: &mut Workbench, id: u64, code: i32) {
         .terminals
         .iter()
         .find(|t| t.id == id)
-        .and_then(|t| t.session.as_ref())
-        .map(|s| s.terminal().all_text())
+        .map(|t| t.view.terminal().all_text())
         .unwrap_or_default();
     collect_problems(wb, &text);
     if code == 0 {

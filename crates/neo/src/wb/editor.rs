@@ -304,6 +304,10 @@ pub struct TextView {
     pub ctrl_link: Option<(usize, usize)>,
     pub inline_values: Vec<(usize, String)>,
     pub reveal_center: bool,
+    /// Wheel glide of the vertical scroll: from, to, start, last value set.
+    pub glide: Option<(f32, f32, Instant, f32)>,
+    /// mzed's selection mode (Ctrl+A): arrow keys extend the selection.
+    pub select_mode: bool,
 }
 
 /// Rectangles of the last paint.
@@ -358,6 +362,8 @@ impl TextView {
             ctrl_link: None,
             inline_values: Vec::new(),
             reveal_center: false,
+            glide: None,
+            select_mode: false,
         }
     }
 

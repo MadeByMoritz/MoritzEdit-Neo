@@ -499,6 +499,12 @@ fn paint_welcome(wb: &mut Workbench, p: &mut Painter<'_>, gi: usize, rect: Rect)
             "moritzedit.changeLanguage",
         ),
         (
+            "keyboard",
+            tr("Tastenbelegung: VS Code oder mzed"),
+            tr("Strg+O, Strg+X, Strg+K und Strg+W wie in VS Code oder wie in mzed."),
+            "moritzedit.chooseKeymap",
+        ),
+        (
             "gear",
             tr("Einstellungen anpassen"),
             tr("Alle Einstellungen grafisch oder als settings.json."),

@@ -46,7 +46,6 @@ pub const EDIT: &str = mark("Bearbeiten");
 pub const SEL: &str = mark("Auswahl");
 pub const VIEW: &str = mark("Anzeigen");
 pub const GO: &str = mark("Gehe zu");
-pub const RUN: &str = mark("Ausführen");
 pub const TERM: &str = mark("Terminal");
 pub const HELP: &str = mark("Hilfe");
 pub const PREF: &str = mark("Einstellungen");
@@ -1608,6 +1607,45 @@ pub static COMMANDS: &[Command] = &[
         mark("Externes Terminal öffnen"),
         ["ctrl+shift+c"]
     ),
+    cmd!(
+        "workbench.action.terminal.focusFind",
+        TERM,
+        mark("Im Terminal suchen"),
+        ["ctrl+shift+f"],
+        Terminal
+    ),
+    cmd!(
+        "workbench.action.terminal.findNext",
+        TERM,
+        mark("Im Terminal weitersuchen"),
+        ["f3"],
+        Terminal
+    ),
+    cmd!(
+        "workbench.action.terminal.findPrevious",
+        TERM,
+        mark("Im Terminal rückwärts suchen"),
+        ["shift+f3"],
+        Terminal
+    ),
+    cmd!(
+        "workbench.action.terminal.sendSequence",
+        TERM,
+        mark("Text an das Terminal senden"),
+        []
+    ),
+    cmd!(
+        "workbench.action.terminal.hideFind",
+        TERM,
+        mark("Terminalsuche beenden"),
+        []
+    ),
+    cmd!(
+        "moritzedit.openKometSettings",
+        TERM,
+        mark("Komet-Einstellungen öffnen (Schrift, Farben, Prompt)"),
+        []
+    ),
     // Git
     cmd!("git.refresh", GIT, mark("Aktualisieren"), []),
     cmd!("git.init", GIT, mark("Repository initialisieren"), []),
@@ -1717,6 +1755,38 @@ pub static COMMANDS: &[Command] = &[
     ),
     // Help
     cmd!("workbench.action.openWelcome", HELP, mark("Willkommen"), []),
+    cmd!(
+        "moritzedit.chooseKeymap",
+        PREF,
+        mark("Tastenbelegung wählen: VS Code oder mzed"),
+        []
+    ),
+    cmd!(
+        "moritzedit.selectionMode",
+        SEL,
+        mark("Auswahl mit den Pfeiltasten beginnen (mzed)"),
+        []
+    ),
+    cmd!(
+        "moritzedit.cutLine",
+        EDIT,
+        mark("Auswahl oder Zeile ausschneiden, Zeilen sammeln (mzed)"),
+        []
+    ),
+    cmd!(
+        "moritzedit.insertFile",
+        EDIT,
+        mark("Andere Datei einfügen …"),
+        []
+    ),
+    cmd!(
+        "moritzedit.toggleLineNumbers",
+        VIEW,
+        mark("Zeilennummern ein/aus"),
+        []
+    ),
+    cmd!("cursorEnd", SEL, mark("Zum Zeilenende"), []),
+    cmd!("cursorHome", SEL, mark("Zum Zeilenanfang"), []),
     cmd!(
         "workbench.action.keybindingsReference",
         HELP,
@@ -2155,10 +2225,27 @@ impl Keymap {
         Keymap { bindings }
     }
 
-    /// Defaults plus `keybindings.json` (array of {key, command, when}).
-    /// A command starting with `-` removes a default binding.
-    pub fn load(path: &std::path::Path) -> (Keymap, Option<String>) {
+    /// Defaults, the layout `preset` ("vscode" or "mzed"), then
+    /// `keybindings.json` (array of {key, command, when}). A command
+    /// starting with `-` removes a binding.
+    pub fn load(path: &std::path::Path, preset: &str) -> (Keymap, Option<String>) {
         let mut map = Self::defaults();
+        if preset == "mzed" {
+            // mzed's keys go before the defaults, so they win in the
+            // editor; the user's own bindings still win over them.
+            let extra: Vec<Binding> = MZED_KEYS
+                .iter()
+                .filter_map(|(key, command, scope)| {
+                    Some(Binding {
+                        chord: Chord::parse(key)?,
+                        command: (*command).to_owned(),
+                        scope: *scope,
+                        args: None,
+                    })
+                })
+                .collect();
+            map.bindings.splice(0..0, extra);
+        }
         let Ok(text) = std::fs::read_to_string(path) else {
             return (map, None);
         };
@@ -2242,6 +2329,44 @@ impl Keymap {
     }
 }
 
+/// The keys of mzed, the editor of MoritzEdit, for those who know them
+/// (setting `moritzedit.keymap`: "mzed"). Like nano, with Ctrl+C, Ctrl+V
+/// and Ctrl+Z as everywhere.
+pub const MZED_KEYS: &[(&str, &str, Scope)] = &[
+    ("ctrl+o", "workbench.action.files.saveAs", Scope::Editor),
+    (
+        "ctrl+x",
+        "workbench.action.closeActiveEditor",
+        Scope::Editor,
+    ),
+    ("ctrl+a", "moritzedit.selectionMode", Scope::Editor),
+    ("ctrl+k", "moritzedit.cutLine", Scope::Editor),
+    (
+        "ctrl+u",
+        "editor.action.clipboardPasteAction",
+        Scope::Editor,
+    ),
+    ("ctrl+y", "redo", Scope::Editor),
+    ("ctrl+w", "actions.find", Scope::Editor),
+    ("alt+w", "editor.action.nextMatchFindAction", Scope::Editor),
+    (
+        "ctrl+\\",
+        "editor.action.startFindReplaceAction",
+        Scope::Editor,
+    ),
+    ("ctrl+l", "workbench.action.gotoLine", Scope::Editor),
+    ("ctrl+shift+-", "workbench.action.gotoLine", Scope::Editor),
+    ("ctrl+r", "moritzedit.insertFile", Scope::Editor),
+    ("alt+d", "editor.action.copyLinesDownAction", Scope::Editor),
+    ("alt+n", "moritzedit.toggleLineNumbers", Scope::Editor),
+    (
+        "ctrl+g",
+        "workbench.action.keybindingsReference",
+        Scope::Editor,
+    ),
+    ("ctrl+e", "cursorEnd", Scope::Editor),
+];
+
 /// The scope a `when` clause of keybindings.json means.
 pub fn scope_of_when(when: &str) -> Scope {
     if when.contains("terminalFocus") {
@@ -2273,6 +2398,28 @@ pub fn when_of_scope(scope: Scope) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn mzed_layout_wins_in_the_editor_only() {
+        let none = std::path::Path::new("/nonexistent/keybindings.json");
+        let (km, _) = Keymap::load(none, "mzed");
+        let s = |k: &str| Stroke::parse(k).unwrap_or_else(|| panic!("{k}"));
+        let ed = [Scope::Editor, Scope::Global];
+        assert_eq!(
+            km.resolve(None, &s("ctrl+o"), &ed),
+            Resolved::Command("workbench.action.files.saveAs".into(), None)
+        );
+        assert_eq!(
+            km.resolve(None, &s("ctrl+k"), &ed),
+            Resolved::Command("moritzedit.cutLine".into(), None)
+        );
+        assert_eq!(
+            km.resolve(None, &s("ctrl+o"), &[Scope::Global]),
+            Resolved::Command("workbench.action.files.openFile".into(), None)
+        );
+        let (vs, _) = Keymap::load(none, "vscode");
+        assert_eq!(vs.resolve(None, &s("ctrl+k"), &ed), Resolved::Pending);
+    }
     use super::*;
 
     #[test]

@@ -270,11 +270,6 @@ pub fn input(
     p.pop_clip();
 }
 
-/// Mix towards transparent.
-pub fn alpha(c: Rgba, a: u8) -> Rgba {
-    c.with_alpha(a)
-}
-
 // --- Orbit look ----------------------------------------------------------
 //
 // The workbench is laid out like VS Code, but painted with the surfaces of

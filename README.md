@@ -28,6 +28,8 @@ mit ihren Tasten ist eingebaut.
 - **Über 100 Sprachen** werden erkannt (Endung, Dateiname, Shebang) und
   mit TextMate-Grammatiken in den PinkStar-Farben eingefärbt – Python,
   Rust, C/C++, JavaScript/TypeScript, Go, Java, Shell, Markdown, …
+  Neue Dateien und Dateien ohne Endung bekommen ihre Sprache beim Tippen
+  aus dem Inhalt (`workbench.editor.languageDetection`).
 - **Sprachserver (LSP):** installierte Server (pylsp, pyright,
   rust-analyzer, clangd, gopls, typescript-language-server …) starten von
   selbst: Vervollständigung, Hinweise, Parameterhilfe, Gehe zu
@@ -41,7 +43,20 @@ mit ihren Tasten ist eingebaut.
 - **Git** über das `git`-Programm: Status, Bereitstellen, Commit, Amend,
   Branches, Pull/Push/Sync/Fetch, Stash, Änderungsmarken im Editor,
   Vergleichsansicht, Verlauf, Blame, Zeitachse.
-- **Integriertes Terminal** mit dem Terminal-Kern von Orbit (orbit-term).
+- **Integriertes Terminal: Komet**, das Terminal von PinkStarOS, mit
+  seinem Prompt (`benutzer:~$` in den Farben von PinkStarOS), seiner
+  Schrift, seinen Farben und seinem Verlauf aus
+  `~/.config/pinkstaros/komet.toml`.
+- **Scrollen wie auf dem Desktop:** Richtung und Tempo von Mausrad und
+  Touchpad kommen aus den Orbit-Einstellungen, ein Radschritt gleitet wie
+  in allen Orbit-Programmen.
+- **Tastenbelegung wie VS Code oder wie mzed** (`moritzedit.keymap`, auch
+  auf der Willkommensseite): mit mzed speichert Strg+O unter, Strg+X
+  schließt, Strg+K schneidet Zeilen aus und sammelt sie, Strg+U fügt ein,
+  Strg+W sucht, Strg+A beginnt eine Auswahl mit den Pfeiltasten, Strg+L
+  springt zu einer Zeile, Strg+R fügt eine Datei ein.
+- **Explorer:** ein Klick wählt aus, ein Doppelklick öffnet
+  (`workbench.list.openMode`); die Markierung folgt dem aktiven Editor.
 - **Einstellungen** als grafischer Editor und als `settings.json` im
   Format von VS Code, inklusive `.vscode/settings.json` und Sprachblöcken
   wie `"[python]"`; **Tastenkombinationen** mit Akkorden (Strg+K Strg+S),
@@ -80,6 +95,7 @@ Zwei-Ordner-Ansicht, `mzneo --help` zeigt alle Optionen.
 | `crates/orbit-kit` | Widget-Kit von PinkStarOS (Kopie, eigenständig) |
 | `crates/orbit-i18n` | Übersetzungen Deutsch/Englisch |
 | `crates/orbit-term` | Terminal-Kern von Orbit |
+| `crates/komet` | Komet: Terminal-Ansicht, Schrift, Einstellungen und Prompt |
 | `assets/fonts` | Moritz Beat, Code, Rhythm und Pulse |
 
 Fremde Crates werden beim Bauen von crates.io geladen und liegen nicht im

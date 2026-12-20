@@ -17,6 +17,7 @@ use crate::icons::file_icon;
 use crate::wb::draw::{self, label, line_text};
 use crate::wb::field::{LineInput, Outcome};
 use crate::wb::terminal::{self, TermView};
+
 use crate::wb::{overlay, Diag, Focus, Workbench};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,11 @@ pub struct PanelState {
     pub console_input: LineInput,
     pub console_scroll: f32,
     pub collapsed_files: Vec<PathBuf>,
+    /// Komet's fonts, shared by all terminals.
+    pub fonts: Option<std::rc::Rc<std::cell::RefCell<komet::font::Fonts>>>,
+    pub blink_timer: bool,
+    /// Last text searched in the terminal.
+    pub term_find: String,
 }
 
 impl PanelState {
@@ -76,6 +82,9 @@ impl PanelState {
             console_input: LineInput::default(),
             console_scroll: 0.0,
             collapsed_files: Vec::new(),
+            fonts: None,
+            blink_timer: false,
+            term_find: String::new(),
         }
     }
 
@@ -250,7 +259,7 @@ fn actions(wb: &Workbench) -> Vec<(Rect, &'static str, &'static str)> {
     v
 }
 
-fn body(wb: &Workbench) -> Rect {
+pub fn body(wb: &Workbench) -> Rect {
     let r = wb.regions.panel;
     Rect::new(r.x, r.y + 36.0, r.w, (r.h - 36.0).max(0.0))
 }
@@ -294,7 +303,7 @@ pub fn paint(wb: &mut Workbench, p: &mut Painter<'_>, pcx: &PaintCx) {
     let b = body(wb);
     let focused = wb.focus == Focus::Panel && pcx.window_active;
     match wb.panel.tab {
-        PanelTab::Terminal => paint_terminals(wb, p, b, focused, pcx.caret_visible),
+        PanelTab::Terminal => paint_terminals(wb, p, pcx, b),
         PanelTab::Output => paint_output(wb, p, b),
         PanelTab::Problems => paint_problems(wb, p, b, focused),
         PanelTab::DebugConsole => paint_console(wb, p, b, focused),
@@ -302,7 +311,7 @@ pub fn paint(wb: &mut Workbench, p: &mut Painter<'_>, pcx: &PaintCx) {
     p.pop_clip();
 }
 
-fn term_list_w(wb: &Workbench) -> f32 {
+pub fn term_list_w(wb: &Workbench) -> f32 {
     if wb.panel.terminals.len() > 1 {
         160.0
     } else {
@@ -310,7 +319,7 @@ fn term_list_w(wb: &Workbench) -> f32 {
     }
 }
 
-fn paint_terminals(wb: &mut Workbench, p: &mut Painter<'_>, b: Rect, focused: bool, caret: bool) {
+fn paint_terminals(wb: &mut Workbench, p: &mut Painter<'_>, pcx: &PaintCx, b: Rect) {
     let c = wb.colors.clone();
     let m = wb.m;
     if wb.panel.terminals.is_empty() {
@@ -326,7 +335,7 @@ fn paint_terminals(wb: &mut Workbench, p: &mut Painter<'_>, b: Rect, focused: bo
     let list_w = term_list_w(wb);
     let tr_ = Rect::new(b.x, b.y, b.w - list_w, b.h);
     let i = wb.panel.active_term.min(wb.panel.terminals.len() - 1);
-    terminal::paint(wb, p, tr_, i, focused, caret);
+    terminal::paint(wb, p, pcx, tr_, i);
     if list_w > 0.0 {
         let lr = Rect::new(b.right() - list_w, b.y, list_w, b.h);
         draw::rect(p, lr, c.panel_bg);
@@ -344,7 +353,7 @@ fn paint_terminals(wb: &mut Workbench, p: &mut Painter<'_>, b: Rect, focused: bo
                 if t.task.is_some() { "play" } else { "terminal" },
                 c.foreground_dim,
             );
-            let name = t.task.clone().unwrap_or_else(|| t.title.clone());
+            let name = t.label();
             label(
                 p,
                 Rect::new(rr.x + 26.0, rr.y, rr.w - 30.0, rr.h),
@@ -652,13 +661,30 @@ pub fn press(
                 );
                 return;
             }
-            if button == MouseButton::Middle {
-                if let Some(t) = cx.primary() {
-                    terminal::paste(wb, &t);
+            if button == MouseButton::Right {
+                match wb
+                    .settings
+                    .str("terminal.integrated.rightClickBehavior")
+                    .as_str()
+                {
+                    "copyPaste" => {
+                        if !terminal::copy(wb, cx) {
+                            if let Some(t) = cx.clipboard() {
+                                terminal::paste(wb, cx, &t);
+                            }
+                        }
+                    }
+                    "paste" => {
+                        if let Some(t) = cx.clipboard() {
+                            terminal::paste(wb, cx, &t);
+                        }
+                    }
+                    _ => {}
                 }
                 return;
             }
-            terminal::press(wb, cx, pos, clicks, button == MouseButton::Right);
+            terminal::sync(wb, cx, false);
+            terminal::press(wb, cx, pos, button, clicks);
         }
         PanelTab::Problems => {
             let rh = wb.m.row_h;
@@ -714,23 +740,33 @@ fn open_problem(wb: &mut Workbench, cx: &mut Cx<'_>, idx: usize, open: bool) {
 
 pub fn drag(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point) {
     if wb.panel.tab == PanelTab::Terminal {
-        terminal::drag(wb, pos);
-        cx.request_paint();
+        terminal::drag(wb, cx, pos);
     }
 }
 
-pub fn release(wb: &mut Workbench, cx: &mut Cx<'_>, _pos: Point, _button: MouseButton) {
+pub fn release(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, button: MouseButton) {
     if wb.panel.tab == PanelTab::Terminal {
-        terminal::release(wb, cx);
+        terminal::release(wb, cx, pos, button);
     }
 }
 
-pub fn scroll(wb: &mut Workbench, _cx: &mut Cx<'_>, _pos: Point, dy: f32) {
+/// `dy` moves the view up; the terminal takes the wheel as Komet does.
+pub fn scroll(
+    wb: &mut Workbench,
+    cx: &mut Cx<'_>,
+    pos: Point,
+    dy: f32,
+    delta: orbit_kit::event::ScrollDelta,
+) {
     match wb.panel.tab {
-        PanelTab::Terminal => terminal::scroll(wb, dy),
+        PanelTab::Terminal => {
+            if terminal::view_rect(wb).is_some_and(|r| r.contains(pos)) {
+                terminal::wheel(wb, cx, pos, delta);
+            }
+        }
         PanelTab::Output => {
             wb.panel.output_scroll = (wb.panel.output_scroll - dy).max(0.0);
-            wb.panel.output_follow = dy < 0.0 && false;
+            wb.panel.output_follow = false;
         }
         PanelTab::Problems => wb.panel.problems_scroll = (wb.panel.problems_scroll - dy).max(0.0),
         PanelTab::DebugConsole => wb.panel.console_scroll = (wb.panel.console_scroll - dy).max(0.0),
@@ -799,23 +835,14 @@ pub fn new_terminal(
             Some(PathBuf::from(s))
         }
     });
-    match TermView::spawn(wb, id, cwd, command, env) {
-        Ok(mut t) => {
-            t.task = task;
-            terminal::watch(wb, &t);
-            wb.panel.terminals.push(t);
-            wb.panel.active_term = wb.panel.terminals.len() - 1;
-            wb.panel.tab = PanelTab::Terminal;
-            wb.panel.visible = true;
-            wb.focus = Focus::Panel;
-            Some(id)
-        }
-        Err(e) => {
-            wb.error(tr!(
-                "Das Terminal konnte nicht gestartet werden: {e}",
-                e = e
-            ));
-            None
-        }
-    }
+    // A program that cannot start shows why in the terminal itself.
+    let mut t = terminal::spawn(wb, id, cwd, command, env);
+    t.task = task;
+    terminal::watch(wb, &t);
+    wb.panel.terminals.push(t);
+    wb.panel.active_term = wb.panel.terminals.len() - 1;
+    wb.panel.tab = PanelTab::Terminal;
+    wb.panel.visible = true;
+    wb.focus = Focus::Panel;
+    Some(id)
 }

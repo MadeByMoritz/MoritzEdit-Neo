@@ -911,15 +911,24 @@ pub fn press(
                 wb.explorer.selected = vec![row.path.clone()];
                 wb.explorer.drag_from = Some((row.path.clone(), pos));
                 if row.is_dir {
-                    wb.explorer.toggle(&row.path);
-                } else {
+                    if clicks < 2 {
+                        wb.explorer.toggle(&row.path);
+                    }
+                } else if wb.settings.str("workbench.list.openMode") == "singleClick" {
                     let preview = clicks < 2 && wb.settings.bool("workbench.editor.enablePreview");
                     crate::wb::files::open_path(wb, cx, &row.path, preview, None);
-                    if clicks >= 2 {
-                        wb.focus = Focus::Editor;
+                    wb.focus = if clicks >= 2 {
+                        Focus::Editor
                     } else {
-                        wb.focus = Focus::Sidebar;
-                    }
+                        Focus::Sidebar
+                    };
+                } else if clicks >= 2 {
+                    // One click selects, a double click opens, as in a
+                    // file manager.
+                    crate::wb::files::open_path(wb, cx, &row.path, false, None);
+                    wb.focus = Focus::Editor;
+                } else {
+                    wb.focus = Focus::Sidebar;
                 }
             }
         }
@@ -1088,6 +1097,7 @@ pub fn key(wb: &mut Workbench, cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
         return false;
     }
     let ex = &mut wb.explorer;
+    ex.focus = ex.focus.min(n - 1);
     match k.keysym {
         Keysym::UP => ex.focus = ex.focus.saturating_sub(1),
         Keysym::DOWN => ex.focus = (ex.focus + 1).min(n - 1),

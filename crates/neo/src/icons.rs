@@ -89,6 +89,9 @@ fn body(name: &str) -> Option<&'static str> {
         "trash" => {
             r#"<path d="M2.5 4h11 M6 4V2.5h4V4 M4 4l.8 10h6.4L12 4 M6.7 6.5v5 M9.3 6.5v5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#
         }
+        "keyboard" => {
+            r#"<rect x="1.5" y="4" width="13" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4 6.8h1 M7.5 6.8h1 M11 6.8h1 M4 9.8h8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+        }
         "terminal" => {
             r#"<rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4 6l2.5 2L4 10 M8 10.5h4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
         }

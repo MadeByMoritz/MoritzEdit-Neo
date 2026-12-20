@@ -1,181 +1,209 @@
 // SPDX-License-Identifier: LicenseRef-MOL-1.0
-//! The integrated terminal: Orbit's terminal core (orbit-term) drawn in
-//! the panel with Moritz Code.
+//! The integrated terminal is Komet, the terminal of PinkStarOS: its view
+//! draws the cells, its file `~/.config/pinkstaros/komet.toml` sets font,
+//! colours, cursor and history, and its shell integration gives the
+//! PinkStarOS prompt. The workbench only places the view in the panel and
+//! hands it the input that is not a workbench binding.
 
-use std::cell::Cell;
-use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use orbit_kit::event::KeyEvent;
+use komet::config::Config as KometConfig;
+use komet::font::Fonts;
+use komet::keymap::{shortcut, Command};
+use komet::view::{TermView as KometView, ViewEvent, ViewSettings};
+use orbit_kit::event::{KeyEvent, MouseButton, ScrollDelta};
 use orbit_kit::geom::{Point, Rect};
 use orbit_kit::painter::Painter;
-use orbit_kit::theme::Rgba;
+use orbit_kit::wayland::Repeat;
+use orbit_kit::widget::{CursorShape, PaintCx, WidgetEvent};
 use orbit_kit::Cx;
-use orbit_term::{
-    Config, Flags, PtyCommand, RenderCell, Rgb, Scheme, SelectionKind, Session, Size,
-};
+use orbit_term::{ExitInfo, PtyCommand};
 
-use crate::colors::{Colors, ANSI};
 use crate::wb::draw;
 use crate::wb::Workbench;
 
+/// Waiting input is retried this often while the program does not read.
+const WRITE_RETRY: Duration = Duration::from_millis(10);
+
 pub struct TermView {
     pub id: u64,
-    pub session: Option<Session>,
+    pub view: KometView,
+    /// Title the program set (OSC 0/2).
+    pub osc_title: String,
+    /// Name of the shell or task, when the program set no title.
     pub title: String,
     pub cwd: Option<PathBuf>,
+    /// Message of a task that ended.
     pub exited: Option<String>,
-    /// Size in cells last sent to the pty.
-    pub size: (usize, usize),
     /// Set for tasks: the label shown in the list.
     pub task: Option<String>,
-    pub selecting: bool,
-    pub cells: Vec<RenderCellOwned>,
+    /// Where the view was last laid out.
     pub rect: Rect,
-}
-
-/// A cell copied out of the terminal for drawing.
-#[derive(Debug, Clone)]
-pub struct RenderCellOwned {
-    pub col: usize,
-    pub text: String,
-    pub fg: Rgb,
-    pub bg: Rgb,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strike: bool,
-    pub wide: bool,
-}
-
-fn rgb(c: Rgba) -> Rgb {
-    Rgb::new(c.r, c.g, c.b)
-}
-
-fn rgba(c: Rgb) -> Rgba {
-    Rgba::rgb(c.r, c.g, c.b)
-}
-
-pub fn scheme(c: &Colors) -> Scheme {
-    let mut s = Scheme::pinkstar();
-    for (i, v) in ANSI.iter().enumerate() {
-        s.ansi[i] = Rgb::new((v >> 16) as u8, (v >> 8) as u8, *v as u8);
-    }
-    s.foreground = rgb(c.terminal_fg);
-    s.background = rgb(c.terminal_bg);
-    s.cursor = rgb(c.cursor);
-    s.selection_background = rgb(c.selection);
-    s.accent = rgb(c.accent);
-    s
+    write_timer: bool,
 }
 
 impl TermView {
-    /// Start a shell (or `command` through `sh -c`) in `cwd`.
-    pub fn spawn(
-        wb: &Workbench,
-        id: u64,
-        cwd: Option<PathBuf>,
-        command: Option<&str>,
-        env: &[(String, String)],
-    ) -> Result<TermView, String> {
-        let mut cfg = Config::default();
-        cfg.scheme = scheme(&wb.colors);
-        cfg.scrollback_lines =
-            wb.settings.num("terminal.integrated.scrollback").max(100.0) as usize;
-        cfg.cursor_blink = wb.settings.bool("terminal.integrated.cursorBlinking");
-        cfg.cursor_shape = match wb.settings.str("terminal.integrated.cursorStyle").as_str() {
-            "line" => orbit_term::CursorShape::Bar,
-            "underline" => orbit_term::CursorShape::Underline,
-            _ => orbit_term::CursorShape::Block,
-        };
-        let shell = wb.settings.str("terminal.integrated.defaultProfile.linux");
-        let mut cmd = match command {
-            Some(c) => PtyCommand::program("/bin/sh", &["-c", c]),
-            None if !shell.is_empty() => PtyCommand::program(shell.clone(), &[]),
-            None => PtyCommand::login_shell(),
-        };
-        cmd.cwd = cwd.clone().filter(|p| p.is_dir());
-        cmd.env
-            .push(("TERM_PROGRAM".into(), "MoritzEditNeo".into()));
-        cmd.env.push(("COLORTERM".into(), "truecolor".into()));
-        if let serde_json::Value::Object(m) = wb.settings.get("terminal.integrated.env.linux") {
-            for (k, v) in m {
-                if let Some(v) = v.as_str() {
-                    cmd.env.push((k.into(), v.into()));
-                }
-            }
+    pub fn label(&self) -> String {
+        if let Some(t) = &self.task {
+            return t.clone();
         }
-        for (k, v) in env {
-            cmd.env.push((k.into(), v.into()));
+        if self.osc_title.is_empty() {
+            self.title.clone()
+        } else {
+            self.osc_title.clone()
         }
-        let session = Session::spawn(cfg, &cmd, Size::new(80, 24)).map_err(|e| e.to_string())?;
-        let title = match command {
-            Some(_) => "task".to_owned(),
-            None => {
-                let s = if shell.is_empty() {
-                    orbit_term::pty::user_shell()
-                } else {
-                    PathBuf::from(shell)
-                };
-                s.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "sh".into())
-            }
-        };
-        Ok(TermView {
-            id,
-            session: Some(session),
-            title,
-            cwd,
-            exited: None,
-            size: (80, 24),
-            task: None,
-            selecting: false,
-            cells: Vec::new(),
-            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-        })
     }
+}
 
-    fn fds(&self) -> Option<(OwnedFd, Option<OwnedFd>)> {
-        let s = self.session.as_ref()?;
-        let pty = s.pty_fd().try_clone_to_owned().ok()?;
-        let child = s.child_fd().and_then(|f| f.try_clone_to_owned().ok());
-        Some((pty, child))
+/// Komet's settings as the file has them now; changes apply to the next
+/// terminal, as in Komet.
+fn komet_config() -> KometConfig {
+    match komet::config::default_path() {
+        Some(p) => KometConfig::load(&p).0,
+        None => KometConfig::default(),
+    }
+}
+
+fn view_settings(cfg: &KometConfig) -> ViewSettings {
+    ViewSettings {
+        font_size: cfg.font.size,
+        // The panel is never see-through.
+        opacity: 255,
+        scrollbar: cfg.window.scrollbar,
+        visual_bell: cfg.bell.visual,
+    }
+}
+
+/// The shell with Komet's prompt, or the shell the user chose for the
+/// editor (with the same prompt when Komet has a script for it).
+fn shell_command(cfg: &KometConfig, shell: &str) -> PtyCommand {
+    let style = cfg.shell.style();
+    if shell.is_empty() {
+        return komet::shellint::command(style);
+    }
+    let program = Path::new(shell);
+    if let Some(dir) = komet::shellint::script_dir() {
+        if komet::shellint::install(&dir).is_ok() {
+            let zdotdir = std::env::var_os("ZDOTDIR").filter(|v| !v.is_empty());
+            let cmd = komet::shellint::command_with(style, program, &dir, zdotdir);
+            if cmd.program.is_some() {
+                return cmd;
+            }
+        }
+    }
+    PtyCommand::program(program, &[] as &[&str])
+}
+
+/// Start a shell (or `command` through `sh -c`) in `cwd`.
+pub fn spawn(
+    wb: &mut Workbench,
+    id: u64,
+    cwd: Option<PathBuf>,
+    command: Option<&str>,
+    env: &[(String, String)],
+) -> TermView {
+    let cfg = komet_config();
+    let fonts = wb
+        .panel
+        .fonts
+        .get_or_insert_with(|| Rc::new(RefCell::new(Fonts::new(&cfg.font.family))))
+        .clone();
+    let shell = wb.settings.str("terminal.integrated.defaultProfile.linux");
+    let mut cmd = match command {
+        Some(c) => PtyCommand::program("/bin/sh", &["-c", c]),
+        None => shell_command(&cfg, &shell),
+    };
+    cmd.cwd = cwd.clone().filter(|p| p.is_dir());
+    cmd.env
+        .push(("TERM_PROGRAM".into(), "MoritzEditNeo".into()));
+    if let serde_json::Value::Object(m) = wb.settings.get("terminal.integrated.env.linux") {
+        for (k, v) in m {
+            if let Some(v) = v.as_str() {
+                cmd.env.push((k.into(), v.into()));
+            }
+        }
+    }
+    for (k, v) in env {
+        cmd.env.push((k.into(), v.into()));
+    }
+    let view = KometView::spawn(&cmd, cfg.core(), view_settings(&cfg), fonts);
+    let title = match command {
+        Some(_) => "task".to_owned(),
+        None => {
+            let s = cmd
+                .program
+                .clone()
+                .unwrap_or_else(orbit_term::pty::user_shell);
+            s.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "sh".into())
+        }
+    };
+    TermView {
+        id,
+        view,
+        osc_title: String::new(),
+        title,
+        cwd,
+        exited: None,
+        task: None,
+        rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        write_timer: false,
     }
 }
 
 /// Hook the pty of terminal `id` into the event loop.
 pub fn watch(wb: &Workbench, t: &TermView) {
-    let (Some(b), Some((pty, child))) = (wb.bridge.clone(), t.fds()) else {
+    let Some(b) = wb.bridge.clone() else {
         return;
     };
+    let Some(s) = t.view.session() else {
+        return;
+    };
+    let pty = s.pty_fd().try_clone_to_owned().ok();
+    let child = s.child_fd().and_then(|f| f.try_clone_to_owned().ok());
     let id = t.id;
     let (win, me) = (b.win, b.me);
     b.rt(move |rt| {
-        let src = Rc::new(Cell::new(None));
-        let s2 = src.clone();
-        let added = rt.add_fd(pty, move |rt, _| {
-            let open = crate::with_rt(rt, win, me, |wb, cx| readable(wb, cx, id)).unwrap_or(false);
-            if !open {
-                if let Some(s) = s2.take() {
-                    rt.remove_source(s);
+        if let Some(pty) = pty {
+            let src = Rc::new(RefCell::new(None));
+            let s2 = src.clone();
+            let added = rt.add_fd(pty, move |rt, _| {
+                let open = crate::with_rt(rt, win, me, |wb, cx| {
+                    let open = find(wb, id).is_some_and(|t| t.view.on_readable(cx));
+                    drain(wb, cx, id);
+                    open
+                })
+                .unwrap_or(false);
+                if !open {
+                    // A closed pty stays readable forever.
+                    if let Some(s) = s2.borrow_mut().take() {
+                        rt.remove_source(s);
+                    }
                 }
+            });
+            if let Ok(s) = added {
+                *src.borrow_mut() = Some(s);
             }
-        });
-        if let Ok(s) = added {
-            src.set(Some(s));
         }
         if let Some(child) = child {
-            let csrc = Rc::new(Cell::new(None));
-            let c2 = csrc.clone();
+            let src = Rc::new(RefCell::new(None));
+            let s2 = src.clone();
             if let Ok(s) = rt.add_fd(child, move |rt, _| {
-                crate::with_rt(rt, win, me, |wb, cx| child_exit(wb, cx, id));
-                if let Some(s) = c2.take() {
+                crate::with_rt(rt, win, me, |wb, cx| {
+                    if let Some(t) = find(wb, id) {
+                        t.view.on_child(cx);
+                    }
+                    drain(wb, cx, id);
+                });
+                if let Some(s) = s2.borrow_mut().take() {
                     rt.remove_source(s);
                 }
             }) {
-                csrc.set(Some(s));
+                *src.borrow_mut() = Some(s);
             }
         }
     });
@@ -185,88 +213,156 @@ fn find(wb: &mut Workbench, id: u64) -> Option<&mut TermView> {
     wb.panel.terminals.iter_mut().find(|t| t.id == id)
 }
 
-/// Output arrived; returns false once the pty is closed.
-fn readable(wb: &mut Workbench, cx: &mut Cx<'_>, id: u64) -> bool {
-    let mut events = Vec::new();
-    let open = {
-        let Some(t) = find(wb, id) else {
-            return false;
-        };
-        let Some(s) = t.session.as_mut() else {
-            return false;
-        };
-        if let Err(e) = s.on_readable() {
-            tracing::debug!("pty read: {e}");
-        }
-        if s.wants_write() {
-            let _ = s.on_writable();
-        }
-        events = s.terminal_mut().take_events();
-        let _ = s.terminal_mut().take_damage();
-        !s.is_closed()
+/// Everything the views reported (Komet's views announce it with an
+/// action, which ends up here).
+pub fn drain_all(wb: &mut Workbench, cx: &mut Cx<'_>) {
+    let ids: Vec<u64> = wb.panel.terminals.iter().map(|t| t.id).collect();
+    for id in ids {
+        drain(wb, cx, id);
+    }
+}
+
+fn drain(wb: &mut Workbench, cx: &mut Cx<'_>, id: u64) {
+    let Some(events) = find(wb, id).map(|t| t.view.take_events()) else {
+        return;
     };
+    let mut activity = false;
     for ev in events {
         match ev {
-            orbit_term::Event::Title(t) => {
-                if let Some(v) = find(wb, id) {
-                    if !t.is_empty() {
-                        v.title = t;
-                    }
+            ViewEvent::Title(title) => {
+                if let Some(t) = find(wb, id) {
+                    t.osc_title = title;
                 }
             }
-            orbit_term::Event::ClipboardStore(_, text) => cx.set_clipboard(text),
-            orbit_term::Event::WorkingDirectory(d) => {
-                if let Some(v) = find(wb, id) {
-                    v.cwd = Some(PathBuf::from(d));
+            ViewEvent::Bell => {}
+            ViewEvent::Exited { keep } => {
+                exited(wb, id, keep);
+                if find(wb, id).is_none() {
+                    break;
                 }
             }
-            orbit_term::Event::OpenUrl(u) => crate::wb::editor_input::open_url(&u),
-            orbit_term::Event::ChildExited(info) => exited(wb, id, info),
-            _ => {}
+            ViewEvent::OpenUrl(url) => crate::wb::editor_input::open_url(&url),
+            ViewEvent::WantsWrite => flush_later(wb, id),
+            ViewEvent::Activity => activity = true,
         }
+    }
+    if activity {
+        if let Some(d) = find(wb, id).and_then(|t| t.view.terminal().working_directory()) {
+            let d = PathBuf::from(d);
+            if let Some(t) = find(wb, id) {
+                t.cwd = Some(d);
+            }
+        }
+        ensure_blink(wb);
     }
     if wb.panel.visible && wb.panel.tab == crate::wb::panel::PanelTab::Terminal {
         cx.request_paint();
     }
-    open
 }
 
-fn child_exit(wb: &mut Workbench, cx: &mut Cx<'_>, id: u64) {
-    let info = find(wb, id)
-        .and_then(|t| t.session.as_mut())
-        .and_then(Session::check_child);
-    if let Some(info) = info {
-        exited(wb, id, info);
-    }
-    cx.request_paint();
-}
-
-fn exited(wb: &mut Workbench, id: u64, info: orbit_term::ExitInfo) {
-    let code = match info {
-        orbit_term::ExitInfo::Code(c) => c,
-        orbit_term::ExitInfo::Signal(s) => 128 + s,
+fn exited(wb: &mut Workbench, id: u64, keep: bool) {
+    let Some(t) = find(wb, id) else {
+        return;
     };
-    let is_task = find(wb, id).is_some_and(|t| t.task.is_some());
-    if let Some(t) = find(wb, id) {
-        if t.exited.is_none() {
-            t.exited = Some(orbit_i18n::tr!(
-                "Der Terminalprozess wurde mit dem Exitcode {c} beendet.",
-                c = code
-            ));
+    let info = t.view.exit_info();
+    if t.task.is_some() {
+        if t.exited.is_some() {
+            // Enter after the end of a task closes it.
+            close(wb, id);
+            return;
+        }
+        let code = match info {
+            Some(ExitInfo::Code(c)) => c,
+            Some(ExitInfo::Signal(s)) => 128 + s,
+            None => 0,
+        };
+        t.exited = Some(orbit_i18n::tr!(
+            "Der Terminalprozess wurde mit dem Exitcode {c} beendet. Eine Taste schließt das Terminal.",
+            c = code
+        ));
+        crate::wb::lsp_ui::task_finished(wb, id, code);
+    } else if !keep {
+        // A shell that ends closes its terminal, as in Komet.
+        close(wb, id);
+        if wb.panel.terminals.is_empty() {
+            wb.panel.visible = false;
+            wb.focus = crate::wb::Focus::Editor;
         }
     }
-    if is_task {
-        crate::wb::lsp_ui::task_finished(wb, id, code);
-    } else if code == 0 {
-        // A shell that ends closes its terminal, like VS Code.
-        close(wb, id);
+}
+
+fn flush_later(wb: &mut Workbench, id: u64) {
+    let Some(b) = wb.bridge.clone() else {
+        return;
+    };
+    let Some(t) = find(wb, id) else {
+        return;
+    };
+    if t.write_timer {
+        return;
     }
+    t.write_timer = true;
+    let (win, me) = (b.win, b.me);
+    b.rt(move |rt| {
+        let _ = rt.add_timer(WRITE_RETRY, move |rt| {
+            let again = crate::with_rt(rt, win, me, |wb, _| {
+                let Some(t) = find(wb, id) else {
+                    return false;
+                };
+                let again = t.view.on_writable();
+                t.write_timer = again;
+                again
+            })
+            .unwrap_or(false);
+            if again {
+                Repeat::After(WRITE_RETRY)
+            } else {
+                Repeat::Stop
+            }
+        });
+    });
+}
+
+/// Keeps a timer for the blinking cursor of the active terminal.
+fn ensure_blink(wb: &mut Workbench) {
+    if wb.panel.blink_timer {
+        return;
+    }
+    let now = Instant::now();
+    let i = wb.panel.active_term;
+    let Some(next) = wb
+        .panel
+        .terminals
+        .get(i)
+        .and_then(|t| t.view.next_blink(now))
+    else {
+        return;
+    };
+    let Some(b) = wb.bridge.clone() else {
+        return;
+    };
+    wb.panel.blink_timer = true;
+    let (win, me) = (b.win, b.me);
+    let wait = next.saturating_duration_since(now);
+    b.rt(move |rt| {
+        let _ = rt.add_timer(wait, move |rt| {
+            crate::with_rt(rt, win, me, |wb, cx| {
+                wb.panel.blink_timer = false;
+                let i = wb.panel.active_term;
+                if let Some(t) = wb.panel.terminals.get_mut(i) {
+                    t.view.blink_tick(cx);
+                }
+                ensure_blink(wb);
+            });
+            Repeat::Stop
+        });
+    });
 }
 
 pub fn close(wb: &mut Workbench, id: u64) {
     if let Some(i) = wb.panel.terminals.iter().position(|t| t.id == id) {
-        let mut t = wb.panel.terminals.remove(i);
-        t.session = None;
+        // Dropping the view ends the session and its program.
+        wb.panel.terminals.remove(i);
         wb.panel.active_term = wb
             .panel
             .active_term
@@ -274,178 +370,69 @@ pub fn close(wb: &mut Workbench, id: u64) {
     }
 }
 
-/// Cell size of the terminal font.
-fn cell(wb: &Workbench, p: Option<&mut Painter<'_>>) -> (f32, f32, orbit_kit::text::FontSpec) {
-    let size = wb.settings.num("terminal.integrated.fontSize").max(6.0) as f32;
-    let font = orbit_kit::text::FontSpec::code(size, 400);
-    let lh =
-        (size * 1.35 * wb.settings.num("terminal.integrated.lineHeight").max(0.8) as f32).round();
-    let cw = match p {
-        Some(p) => p.measure("MMMMMMMMMM", font) / 10.0,
-        None => size * 0.6,
-    };
-    (cw.max(1.0), lh, font)
+/// The rectangle of the active terminal view in the panel.
+pub fn view_rect(wb: &Workbench) -> Option<Rect> {
+    if !wb.panel.visible
+        || wb.panel.tab != crate::wb::panel::PanelTab::Terminal
+        || wb.panel.terminals.is_empty()
+    {
+        return None;
+    }
+    let b = crate::wb::panel::body(wb);
+    let list_w = crate::wb::panel::term_list_w(wb);
+    let r = Rect::new(b.x, b.y, (b.w - list_w).max(0.0), b.h);
+    (r.w > 4.0 && r.h > 4.0).then_some(r)
 }
 
-pub fn paint(
-    wb: &mut Workbench,
-    p: &mut Painter<'_>,
-    r: Rect,
-    index: usize,
-    focused: bool,
-    caret: bool,
-) {
-    let (cw, lh, font) = cell(wb, Some(p));
-    wb.panel.cell = (cw, lh);
+/// Lays the active view out where the panel shows it and tells it whether
+/// it has the keyboard. Called after every event; `force` after the
+/// workbench itself was laid out (window size, zoom).
+pub fn sync(wb: &mut Workbench, cx: &mut Cx<'_>, force: bool) {
+    let rect = view_rect(wb);
+    let focused = rect.is_some() && wb.focus == crate::wb::Focus::Panel && wb.window_active;
+    let i = wb.panel.active_term;
+    for (k, t) in wb.panel.terminals.iter_mut().enumerate() {
+        if k == i {
+            if let Some(r) = rect {
+                if force || t.rect != r {
+                    t.rect = r;
+                    orbit_kit::widget::Widget::layout(&mut t.view, cx, r);
+                    cx.request_paint();
+                }
+            }
+            t.view.set_focused(cx, focused);
+        } else {
+            t.view.set_focused(cx, false);
+        }
+    }
+    if focused {
+        ensure_blink(wb);
+    }
+}
+
+pub fn paint(wb: &mut Workbench, p: &mut Painter<'_>, pcx: &PaintCx, r: Rect, index: usize) {
     let c = wb.colors.clone();
+    let ui = wb.m.ui;
     let Some(t) = wb.panel.terminals.get_mut(index) else {
         return;
     };
-    t.rect = r;
-    draw::rect(p, r, c.terminal_bg);
-    let inner = Rect::new(r.x + 10.0, r.y + 4.0, r.w - 24.0, r.h - 8.0);
-    let cols = ((inner.w / cw) as usize).max(2);
-    let rows = ((inner.h / lh) as usize).max(1);
-    let Some(s) = t.session.as_mut() else {
-        if let Some(msg) = &t.exited {
-            draw::label(
-                p,
-                Rect::new(inner.x, inner.y, inner.w, lh),
-                msg,
-                wb.m.ui,
-                c.foreground_dim,
-            );
-        }
+    if t.rect != r {
+        // Laid out at the next event; until then the panel stays plain.
+        draw::rect(p, r, c.terminal_bg);
         return;
-    };
-    if (cols, rows) != t.size {
-        t.size = (cols, rows);
-        let mut sz = Size::new(cols, rows);
-        sz.cell_width = cw as u32;
-        sz.cell_height = lh as u32;
-        let _ = s.resize(sz);
     }
-    let term = s.terminal();
-    let mut line: Vec<RenderCell<'_>> = Vec::new();
-    let bg_default = term.background();
-    p.push_clip(inner);
-    for row in 0..term.size().rows.min(rows) {
-        line.clear();
-        term.render_line(row, &mut line);
-        let y = inner.y + row as f32 * lh;
-        let ty = y + ((lh - font.line_height()) / 2.0).floor();
-        // Backgrounds first, then text runs of one style.
-        for rc in &line {
-            if rc.bg != bg_default || rc.selected {
-                let w = if rc.flags.contains(Flags::WIDE) {
-                    2.0
-                } else {
-                    1.0
-                };
-                draw::rect(
-                    p,
-                    Rect::new(inner.x + rc.col as f32 * cw, y, cw * w, lh),
-                    rgba(rc.bg),
-                );
-            }
-        }
-        let mut run = String::new();
-        let mut run_col = 0;
-        let mut run_fg = Rgb::new(0, 0, 0);
-        let mut run_bold = false;
-        let flush = |p: &mut Painter<'_>, run: &mut String, col: usize, fg: Rgb, bold: bool| {
-            if !run.trim().is_empty() {
-                let f = if bold {
-                    orbit_kit::text::FontSpec::code(font.size, 700)
-                } else {
-                    font
-                };
-                p.text_at(inner.x + col as f32 * cw, ty, inner, run, f, rgba(fg));
-            }
-            run.clear();
-        };
-        for rc in &line {
-            if rc.flags.contains(Flags::WIDE_SPACER) {
-                continue;
-            }
-            let bold = rc.flags.contains(Flags::BOLD);
-            let wide = rc.flags.contains(Flags::WIDE);
-            let contiguous = run_col + run.chars().count() == rc.col;
-            if run.is_empty() || rc.fg != run_fg || bold != run_bold || !contiguous || wide {
-                flush(p, &mut run, run_col, run_fg, run_bold);
-                run_col = rc.col;
-                run_fg = rc.fg;
-                run_bold = bold;
-            }
-            run.push(rc.ch);
-            if let Some(cl) = rc.cluster {
-                run.push_str(cl);
-            }
-            if wide {
-                flush(p, &mut run, run_col, run_fg, run_bold);
-                run_col = rc.col + 2;
-            }
-            if rc.flags.contains(Flags::STRIKE) {
-                draw::hline(
-                    p,
-                    inner.x + rc.col as f32 * cw,
-                    y + lh / 2.0,
-                    cw,
-                    rgba(rc.fg),
-                );
-            }
-            if rc.link {
-                draw::hline(
-                    p,
-                    inner.x + rc.col as f32 * cw,
-                    y + lh - 2.0,
-                    cw,
-                    rgba(rc.fg),
-                );
-            }
-        }
-        flush(p, &mut run, run_col, run_fg, run_bold);
-    }
-    if let Some(cur) = term.cursor() {
-        let x = inner.x + cur.col as f32 * cw;
-        let y = inner.y + cur.row as f32 * lh;
-        let w = if cur.wide { cw * 2.0 } else { cw };
-        if focused {
-            if caret || !cur.blinking {
-                match cur.shape {
-                    orbit_term::CursorShape::Block => {
-                        draw::rect(p, Rect::new(x, y, w, lh), c.cursor.with_alpha(0xC0))
-                    }
-                    orbit_term::CursorShape::Underline => {
-                        draw::rect(p, Rect::new(x, y + lh - 2.0, w, 2.0), c.cursor)
-                    }
-                    orbit_term::CursorShape::Bar => {
-                        draw::rect(p, Rect::new(x, y, 2.0, lh), c.cursor)
-                    }
-                }
-            }
-        } else {
-            draw::outline(p, Rect::new(x, y, w, lh), 0.0, c.cursor);
-        }
-    }
-    p.pop_clip();
-    // Scroll bar of the history.
-    let hist = term.history_len();
-    if hist > 0 {
-        let total = (hist + rows) as f32;
-        let h = (r.h * rows as f32 / total).max(16.0);
-        let off = term.display_offset() as f32;
-        let y = r.y + (r.h - h) * (1.0 - off / hist as f32);
-        draw::rect(p, Rect::new(r.right() - 10.0, y, 8.0, h), c.scrollbar);
-    }
+    let mut vcx = *pcx;
+    vcx.rect = r;
+    orbit_kit::widget::Widget::paint(&mut t.view, p, &vcx);
     if let Some(msg) = &t.exited {
-        let y = inner.bottom() - lh;
-        draw::rect(p, Rect::new(inner.x, y, inner.w, lh), c.terminal_bg);
+        let lh = 22.0;
+        let bar = Rect::new(r.x, r.bottom() - lh, r.w, lh);
+        draw::rect(p, bar, c.panel_bg);
         draw::label(
             p,
-            Rect::new(inner.x, y, inner.w, lh),
+            Rect::new(bar.x + 10.0, bar.y, bar.w - 20.0, lh),
             msg,
-            wb.m.ui,
+            ui,
             c.foreground_dim,
         );
     }
@@ -456,8 +443,16 @@ pub fn active(wb: &mut Workbench) -> Option<&mut TermView> {
     wb.panel.terminals.get_mut(i)
 }
 
-/// A key for the program in the terminal.
-pub fn key(wb: &mut Workbench, _cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
+/// Pass an event on to the active view.
+fn send(wb: &mut Workbench, cx: &mut Cx<'_>, ev: WidgetEvent) -> bool {
+    let Some(t) = active(wb) else {
+        return false;
+    };
+    orbit_kit::widget::Widget::event(&mut t.view, cx, ev).handled()
+}
+
+/// A key for the terminal: Komet's own shortcuts, then the program.
+pub fn key(wb: &mut Workbench, cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
     let Some(t) = active(wb) else {
         return false;
     };
@@ -467,172 +462,193 @@ pub fn key(wb: &mut Workbench, _cx: &mut Cx<'_>, k: &KeyEvent) -> bool {
         close(wb, id);
         return true;
     }
-    let Some(s) = t.session.as_mut() else {
-        return false;
-    };
-    let Some(ev) = translate(k) else {
-        return false;
-    };
-    s.terminal_mut().scroll_to_bottom();
-    s.terminal_mut().selection_clear();
-    let _ = s.key_input(&ev);
-    true
+    if let Some(c) = shortcut(k) {
+        command(wb, cx, c);
+        return true;
+    }
+    send(wb, cx, WidgetEvent::Key(k.clone()))
 }
 
-pub fn paste(wb: &mut Workbench, text: &str) {
-    if let Some(s) = active(wb).and_then(|t| t.session.as_mut()) {
-        let _ = s.paste(text);
+/// One of Komet's shortcuts, done the workbench's way where it has one.
+fn command(wb: &mut Workbench, cx: &mut Cx<'_>, c: Command) {
+    let run = |wb: &mut Workbench, cx: &mut Cx<'_>, id: &str| wb.run(cx, id, None);
+    match c {
+        Command::Copy => run(wb, cx, "workbench.action.terminal.copySelection"),
+        Command::Paste => run(wb, cx, "workbench.action.terminal.paste"),
+        Command::PastePrimary => {
+            if let Some(t) = active(wb) {
+                t.view.paste(cx, true);
+            }
+        }
+        Command::SelectAll => run(wb, cx, "workbench.action.terminal.selectAll"),
+        Command::Find => run(wb, cx, "workbench.action.terminal.focusFind"),
+        Command::NewTab => run(wb, cx, "workbench.action.terminal.new"),
+        Command::CloseTab => run(wb, cx, "workbench.action.terminal.kill"),
+        Command::NextTab | Command::MoveTabRight => {
+            run(wb, cx, "workbench.action.terminal.focusNext");
+        }
+        Command::PreviousTab | Command::MoveTabLeft => {
+            run(wb, cx, "workbench.action.terminal.focusPrevious");
+        }
+        Command::ZoomIn => zoom(wb, cx, Some(1.0)),
+        Command::ZoomOut => zoom(wb, cx, Some(-1.0)),
+        Command::ZoomReset => zoom(wb, cx, None),
+        Command::Fullscreen => run(wb, cx, "workbench.action.toggleFullScreen"),
+        Command::PageUp => scroll_pages(wb, cx, 1),
+        Command::PageDown => scroll_pages(wb, cx, -1),
+        Command::ScrollTop => scroll_end(wb, cx, true),
+        Command::ScrollBottom => scroll_end(wb, cx, false),
+        Command::OpenLink | Command::CopyLink | Command::Settings => {
+            run(wb, cx, "moritzedit.openKometSettings");
+        }
     }
 }
 
-pub fn send_text(wb: &mut Workbench, text: &str) {
-    if let Some(s) = active(wb).and_then(|t| t.session.as_mut()) {
-        let _ = s.write(text.as_bytes());
+/// Font size of all terminals: a step in points, `None` back to the file.
+pub fn zoom(wb: &mut Workbench, cx: &mut Cx<'_>, step: Option<f32>) {
+    for t in &mut wb.panel.terminals {
+        t.view.zoom(cx, step);
+        // Laid out again at the next sync.
+        t.rect = Rect::new(0.0, 0.0, 0.0, 0.0);
     }
 }
 
-pub fn selection(wb: &mut Workbench) -> Option<String> {
-    active(wb)?.session.as_ref()?.terminal().selection_text()
+pub fn scroll_lines(wb: &mut Workbench, cx: &mut Cx<'_>, lines: isize) {
+    if let Some(t) = active(wb) {
+        t.view.scroll_lines(cx, lines);
+    }
 }
 
-fn cell_at(wb: &Workbench, t: &TermView, pos: Point) -> (usize, usize) {
-    let (cw, lh) = wb.panel.cell;
-    let inner = Rect::new(
-        t.rect.x + 10.0,
-        t.rect.y + 4.0,
-        t.rect.w - 24.0,
-        t.rect.h - 8.0,
+pub fn scroll_pages(wb: &mut Workbench, cx: &mut Cx<'_>, pages: isize) {
+    if let Some(t) = active(wb) {
+        t.view.scroll_pages(cx, pages);
+    }
+}
+
+pub fn scroll_end(wb: &mut Workbench, cx: &mut Cx<'_>, top: bool) {
+    if let Some(t) = active(wb) {
+        t.view.scroll_to_end(cx, top);
+    }
+}
+
+pub fn paste(wb: &mut Workbench, cx: &mut Cx<'_>, text: &str) {
+    if let Some(t) = active(wb) {
+        t.view.paste_text(cx, text);
+    }
+}
+
+pub fn send_text(wb: &mut Workbench, cx: &mut Cx<'_>, text: &str) {
+    if let Some(t) = active(wb) {
+        t.view.write(cx, text.as_bytes());
+    }
+}
+
+pub fn copy(wb: &mut Workbench, cx: &mut Cx<'_>) -> bool {
+    match active(wb) {
+        Some(t) if t.view.has_selection() => {
+            t.view.copy(cx);
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn select_all(wb: &mut Workbench, cx: &mut Cx<'_>) {
+    if let Some(t) = active(wb) {
+        t.view.select_all(cx);
+    }
+}
+
+pub fn find_next(wb: &mut Workbench, cx: &mut Cx<'_>, needle: &str, backwards: bool) -> bool {
+    match active(wb) {
+        Some(t) => t.view.find(cx, needle, backwards, false),
+        None => false,
+    }
+}
+
+pub fn find_fresh(wb: &mut Workbench, cx: &mut Cx<'_>, needle: &str) -> bool {
+    match active(wb) {
+        Some(t) => t.view.find_fresh(cx, needle, false),
+        None => false,
+    }
+}
+
+pub fn clear_search(wb: &mut Workbench, cx: &mut Cx<'_>) {
+    if let Some(t) = active(wb) {
+        t.view.clear_search(cx);
+    }
+}
+
+/// Press inside the view; the right button belongs to the workbench.
+pub fn press(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, button: MouseButton, clicks: u32) {
+    let mods = cx.mods();
+    send(
+        wb,
+        cx,
+        WidgetEvent::Press {
+            pos,
+            button,
+            clicks,
+            mods,
+        },
     );
-    let col = ((pos.x - inner.x) / cw.max(1.0)).max(0.0) as usize;
-    let row = ((pos.y - inner.y) / lh.max(1.0)).max(0.0) as usize;
-    (
-        row.min(t.size.1.saturating_sub(1)),
-        col.min(t.size.0.saturating_sub(1)),
-    )
 }
 
-pub fn press(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, clicks: u32, right: bool) {
-    let i = wb.panel.active_term;
-    let Some(t) = wb.panel.terminals.get(i) else {
-        return;
-    };
-    let (row, col) = cell_at(wb, t, pos);
-    let rcb = wb.settings.str("terminal.integrated.rightClickBehavior");
-    let Some(t) = wb.panel.terminals.get_mut(i) else {
-        return;
-    };
-    let Some(s) = t.session.as_mut() else {
-        return;
-    };
-    let term = s.terminal_mut();
-    if right {
-        match rcb.as_str() {
-            "copyPaste" | "default" => {
-                if let Some(sel) = term.selection_text() {
-                    cx.set_clipboard(sel);
-                    term.selection_clear();
-                } else if let Some(text) = cx.clipboard() {
-                    let _ = s.paste(&text);
-                }
-            }
-            "paste" => {
-                if let Some(text) = cx.clipboard() {
-                    let _ = s.paste(&text);
-                }
-            }
-            _ => {}
-        }
-        return;
-    }
-    if cx.mods().ctrl {
-        if term.activate_link(row, col) {
-            return;
-        }
-        if let Some((url, _, _)) = term.url_at(row, col) {
-            crate::wb::editor_input::open_url(&url);
-            return;
-        }
-    }
-    let kind = match clicks {
-        2 => SelectionKind::Word,
-        n if n >= 3 => SelectionKind::Line,
-        _ => SelectionKind::Simple,
-    };
-    term.selection_start(row, col, kind);
-    t.selecting = true;
+pub fn drag(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point) {
+    send(wb, cx, WidgetEvent::PointerMove(pos));
 }
 
-pub fn drag(wb: &mut Workbench, pos: Point) {
-    let i = wb.panel.active_term;
-    let Some(t) = wb.panel.terminals.get(i) else {
-        return;
-    };
-    if !t.selecting {
-        return;
-    }
-    let (row, col) = cell_at(wb, t, pos);
-    if let Some(s) = wb
-        .panel
-        .terminals
-        .get_mut(i)
-        .and_then(|t| t.session.as_mut())
-    {
-        s.terminal_mut().selection_update(row, col);
+pub fn hover(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point) {
+    if view_rect(wb).is_some_and(|r| r.contains(pos)) {
+        send(wb, cx, WidgetEvent::PointerMove(pos));
     }
 }
 
-pub fn release(wb: &mut Workbench, cx: &mut Cx<'_>) {
-    let copy = wb.settings.bool("terminal.integrated.copyOnSelection");
-    let Some(t) = active(wb) else {
-        return;
-    };
-    t.selecting = false;
-    if let Some(sel) = t
-        .session
-        .as_ref()
-        .and_then(|s| s.terminal().selection_text())
-    {
-        cx.set_primary(sel.clone());
-        if copy {
-            cx.set_clipboard(sel);
-        }
-    }
-}
-
-pub fn scroll(wb: &mut Workbench, dy: f32) {
-    let lh = wb.panel.cell.1.max(1.0);
-    if let Some(s) = active(wb).and_then(|t| t.session.as_mut()) {
-        let lines = (dy / lh).round() as isize;
-        if lines != 0 {
-            s.terminal_mut().scroll_lines(lines);
-        }
-    }
-}
-
-/// A key of the kit as the terminal core wants it (as in Komet).
-pub fn translate(key: &KeyEvent) -> Option<orbit_term::KeyEvent> {
-    use orbit_term::{Key, KeyAction, Modifiers};
-    let text = key.text.clone().unwrap_or_default();
-    let k = match Key::from_keysym(key.keysym.0) {
-        Some(k) => k,
-        None => Key::Char(text.chars().next()?),
-    };
-    Some(orbit_term::KeyEvent {
-        key: k,
-        mods: Modifiers {
-            shift: key.mods.shift,
-            alt: key.mods.alt,
-            ctrl: key.mods.ctrl,
-            super_: key.mods.logo,
-            ..Modifiers::default()
+pub fn release(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, button: MouseButton) {
+    let inside = view_rect(wb).is_some_and(|r| r.contains(pos));
+    send(
+        wb,
+        cx,
+        WidgetEvent::Release {
+            pos,
+            button,
+            inside,
         },
-        text,
-        action: if key.pressed {
-            KeyAction::Press
-        } else {
-            KeyAction::Release
-        },
-        shifted: None,
-        base_layout: None,
-    })
+    );
+    if wb.settings.bool("terminal.integrated.copyOnSelection") {
+        copy(wb, cx);
+    }
+}
+
+pub fn wheel(wb: &mut Workbench, cx: &mut Cx<'_>, pos: Point, delta: ScrollDelta) {
+    send(wb, cx, WidgetEvent::Scroll { pos, delta });
+}
+
+pub fn animate(wb: &mut Workbench, cx: &mut Cx<'_>, now: Instant) -> bool {
+    let i = wb.panel.active_term;
+    match wb.panel.terminals.get_mut(i) {
+        Some(t) if t.rect.w > 0.0 => orbit_kit::widget::Widget::animate(&mut t.view, cx, now),
+        _ => false,
+    }
+}
+
+pub fn cursor(wb: &Workbench, pos: Point) -> Option<CursorShape> {
+    let r = view_rect(wb)?;
+    if !r.contains(pos) {
+        return None;
+    }
+    let t = wb.panel.terminals.get(wb.panel.active_term)?;
+    Some(orbit_kit::widget::Widget::cursor(&t.view, pos))
+}
+
+pub fn ime_cursor(wb: &Workbench) -> Option<Rect> {
+    view_rect(wb)?;
+    let t = wb.panel.terminals.get(wb.panel.active_term)?;
+    orbit_kit::widget::Widget::ime_cursor(&t.view)
+}
+
+pub fn ime_commit(wb: &mut Workbench, cx: &mut Cx<'_>, text: &str) {
+    if let Some(t) = active(wb) {
+        t.view.write(cx, text.as_bytes());
+    }
 }

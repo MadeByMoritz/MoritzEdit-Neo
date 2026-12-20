@@ -1,0 +1,27 @@
+[package]
+name = "komet"
+description = "Komet, the terminal of the PinkStarOS desktop: its view, fonts, settings and shell prompt, as MoritzEdit Neo embeds them"
+version = "1.1.5"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+orbit-i18n.workspace = true
+orbit-kit.workspace = true
+orbit-term.workspace = true
+cosmic-text.workspace = true
+tiny-skia.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "termios", "event"] }
+serde = { version = "1", features = ["derive"] }
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"

@@ -49,6 +49,13 @@ fn new_entry(wb: &Workbench, doc: Document) -> DocEntry {
         .map(|e| e.to_string_lossy().into_owned());
     let hl = Highlight::new(lang, ext.as_deref(), wb.syn_theme.clone());
     let v = doc.version;
+    let guess = (doc.lang == "plaintext"
+        && wb.settings.str("files.defaultLanguage").is_empty()
+        && !doc.path.as_ref().is_some_and(|p| {
+            // A .txt file stays text.
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+        }))
+    .then_some(-1);
     DocEntry {
         doc,
         hl,
@@ -58,6 +65,7 @@ fn new_entry(wb: &Workbench, doc: Document) -> DocEntry {
         git_base: None,
         saved_version: v,
         autosave_at: None,
+        guess,
     }
 }
 
@@ -550,7 +558,10 @@ pub fn reload_config(wb: &mut Workbench) {
     if let Some(e) = wb.settings.error.clone() {
         wb.error(tr!("settings.json enthält einen Fehler: {e}", e = e));
     }
-    let (km, err) = crate::commands::Keymap::load(&wb.paths.keybindings());
+    let (km, err) = crate::commands::Keymap::load(
+        &wb.paths.keybindings(),
+        &wb.settings.str("moritzedit.keymap"),
+    );
     wb.keymap = km;
     if let Some(e) = err {
         wb.error(tr!("keybindings.json enthält einen Fehler: {e}", e = e));
@@ -711,6 +722,36 @@ pub fn reopen_with(wb: &mut Workbench, cx: &mut Cx<'_>, enc: &'static encoding_r
 pub fn set_language(wb: &mut Workbench, lang: &str) {
     if let Some(id) = wb.active_doc_id() {
         set_language_of(wb, id, lang);
+        // Picked by hand: no more guessing.
+        if let Some(d) = wb.docs.get_mut(&id) {
+            d.guess = None;
+        }
+    }
+}
+
+/// Gives documents without a known type the language their text looks
+/// like; runs with the workbench's timer.
+pub fn guess_languages(wb: &mut Workbench) {
+    if !wb.settings.bool("workbench.editor.languageDetection") {
+        return;
+    }
+    let todo: Vec<(u64, String)> = wb
+        .docs
+        .iter()
+        .filter(|(_, d)| d.guess.is_some_and(|v| v != d.doc.version))
+        .map(|(id, d)| (*id, d.doc.slice(0, d.doc.len_chars().min(20_000))))
+        .collect();
+    for (id, text) in todo {
+        let found = crate::guess::guess(&text);
+        let Some(d) = wb.docs.get_mut(&id) else {
+            continue;
+        };
+        d.guess = Some(d.doc.version);
+        // Unclear text keeps what it had, so the colours do not flicker
+        // while a line is half typed.
+        if let Some(lang) = found.filter(|l| *l != d.doc.lang) {
+            set_language_of(wb, id, lang);
+        }
     }
 }
 
@@ -1688,14 +1729,7 @@ impl Workbench {
         std::mem::take(&mut self.menus_flag)
     }
 
-    pub fn update_terminal_colors(&mut self) {
-        let scheme = crate::wb::terminal::scheme(&self.colors);
-        for t in &mut self.panel.terminals {
-            if let Some(s) = t.session.as_mut() {
-                let mut cfg = orbit_term::Config::default();
-                cfg.scheme = scheme.clone();
-                s.terminal_mut().set_config(&cfg);
-            }
-        }
-    }
+    /// The terminal keeps Komet's colours; the editor theme does not
+    /// change them.
+    pub fn update_terminal_colors(&mut self) {}
 }

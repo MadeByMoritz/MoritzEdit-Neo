@@ -428,9 +428,3 @@ pub fn token_rules(kind: Kind) -> Vec<(&'static str, Rgba, bool, bool)> {
         ("punctuation.section.embedded, punctuation.definition.template-expression", hex(0xFF8FB3), false, false),
     ]
 }
-
-/// ANSI palette of the integrated terminal (Komet's colours).
-pub const ANSI: [u32; 16] = [
-    0x1E1E26, 0xE8596E, 0x7DD3A0, 0xF0C674, 0x6FA8F2, 0xC88CF0, 0x5ECFD6, 0xC8C5D0, 0x4C4B5A,
-    0xFF7D90, 0xA3E8BE, 0xFFDB99, 0x98C2FF, 0xDDB0FF, 0x8DE6EB, 0xF5F3F8,
-];
