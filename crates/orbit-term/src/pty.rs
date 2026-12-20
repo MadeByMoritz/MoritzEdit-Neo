@@ -37,6 +37,9 @@ pub struct PtyCommand {
     pub cwd: Option<PathBuf>,
     /// Extra environment variables.
     pub env: Vec<(OsString, OsString)>,
+    /// `argv[0]` when it should differ from the program path, for a
+    /// program started through a link of another name.
+    pub argv0: Option<OsString>,
 }
 
 impl PtyCommand {
@@ -179,7 +182,9 @@ impl Pty {
             None => (user_shell(), true),
         };
         let mut c = Command::new(&program);
-        if login {
+        if let Some(a) = &cmd.argv0 {
+            c.arg0(a);
+        } else if login {
             // A leading dash in argv[0] makes the shell a login shell.
             let name = program.file_name().map(OsStr::as_bytes).unwrap_or(b"sh");
             let mut arg0 = b"-".to_vec();

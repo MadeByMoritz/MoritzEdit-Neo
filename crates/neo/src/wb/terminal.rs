@@ -97,6 +97,61 @@ fn shell_command(cfg: &KometConfig, shell: &str) -> PtyCommand {
     PtyCommand::program(program, &[] as &[&str])
 }
 
+/// Runs the shell under the process name `komet`, as in Komet itself.
+/// Orbit's hook for `su` (`komet-su.bash`, sourced from
+/// /etc/bash.bashrc) looks up the process tree for `su` below `komet`
+/// and then keeps the PinkStarOS prompt and colours for root and other
+/// users; with `mzneo` as parent it would not find Komet. The name comes
+/// from a link `komet` to the shell in Komet's private script folder;
+/// `$0` stays the shell's own name.
+fn as_komet(cmd: &mut PtyCommand) {
+    let login = cmd.program.is_none();
+    let program = cmd
+        .program
+        .clone()
+        .unwrap_or_else(orbit_term::pty::user_shell);
+    let Ok(target) = std::fs::canonicalize(&program) else {
+        return;
+    };
+    let Some(name) = program.file_name().map(|n| n.to_os_string()) else {
+        return;
+    };
+    let Some(base) = komet::shellint::script_dir() else {
+        return;
+    };
+    // One folder per shell, because the link itself must be named komet.
+    let dir = base.join("as-komet").join(&name);
+    if !ensure_private_dir(&dir) {
+        return;
+    }
+    let link = dir.join("komet");
+    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+        let tmp = dir.join(".komet.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        if std::os::unix::fs::symlink(&target, &tmp).is_err()
+            || std::fs::rename(&tmp, &link).is_err()
+        {
+            return;
+        }
+    }
+    let mut argv0 = std::ffi::OsString::new();
+    if login {
+        argv0.push("-");
+    }
+    argv0.push(&name);
+    cmd.program = Some(link);
+    cmd.argv0 = Some(argv0);
+}
+
+fn ensure_private_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .is_ok()
+}
+
 /// Start a shell (or `command` through `sh -c`) in `cwd`.
 pub fn spawn(
     wb: &mut Workbench,
@@ -114,7 +169,11 @@ pub fn spawn(
     let shell = wb.settings.str("terminal.integrated.defaultProfile.linux");
     let mut cmd = match command {
         Some(c) => PtyCommand::program("/bin/sh", &["-c", c]),
-        None => shell_command(&cfg, &shell),
+        None => {
+            let mut c = shell_command(&cfg, &shell);
+            as_komet(&mut c);
+            c
+        }
     };
     cmd.cwd = cwd.clone().filter(|p| p.is_dir());
     cmd.env
@@ -134,8 +193,10 @@ pub fn spawn(
         Some(_) => "task".to_owned(),
         None => {
             let s = cmd
-                .program
+                .argv0
                 .clone()
+                .map(|a| PathBuf::from(a.to_string_lossy().trim_start_matches('-').to_owned()))
+                .or_else(|| cmd.program.clone())
                 .unwrap_or_else(orbit_term::pty::user_shell);
             s.file_name()
                 .map(|n| n.to_string_lossy().into_owned())

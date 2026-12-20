@@ -46,7 +46,10 @@ mit ihren Tasten ist eingebaut.
 - **Integriertes Terminal: Komet**, das Terminal von PinkStarOS, mit
   seinem Prompt (`benutzer:~$` in den Farben von PinkStarOS), seiner
   Schrift, seinen Farben und seinem Verlauf aus
-  `~/.config/pinkstaros/komet.toml`.
+  `~/.config/pinkstaros/komet.toml`. Die Shell läuft wie in Komet unter
+  dem Namen `komet`, daher bleiben Prompt und `ls`-Farben auch nach
+  `su -` oder `su moritz` so wie in Komet (mit dem `su`-Hook von Orbit,
+  `komet-su.bash`).
 - **Scrollen wie auf dem Desktop:** Richtung und Tempo von Mausrad und
   Touchpad kommen aus den Orbit-Einstellungen, ein Radschritt gleitet wie
   in allen Orbit-Programmen.
