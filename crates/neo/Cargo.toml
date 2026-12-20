@@ -1,0 +1,41 @@
+[package]
+name = "moritzedit-neo"
+description = "MoritzEdit Neo: a graphical code editor for Linux in the style of VS Code, built on Orbit Kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mzneo"
+path = "src/main.rs"
+
+[dependencies]
+orbit-kit.workspace = true
+orbit-i18n.workspace = true
+orbit-term.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rustix.workspace = true
+ropey = "1.6"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "default-syntaxes"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+regex = "1.11"
+ignore = "0.4"
+globset = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+similar = "2.7"
+pulldown-cmark = { version = "0.13", default-features = false }
+notify = { version = "8", default-features = false }
+encoding_rs = "0.8"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+libc = "0.2"
+
+[lints]
+workspace = true

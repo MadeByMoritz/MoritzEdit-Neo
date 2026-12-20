@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Name=MoritzEdit Neo
+GenericName=Code Editor
+GenericName[de]=Code-Editor
+Comment=Code editor in the style of VS Code, built on Orbit Kit
+Comment[de]=Code-Editor im Stil von VS Code, gebaut auf Orbit Kit
+Exec=mzneo %F
+Icon=moritzedit-neo
+Terminal=false
+Categories=Development;TextEditor;IDE;Utility;
+MimeType=text/plain;text/x-python;text/x-rust;text/x-csrc;text/x-c++src;text/x-shellscript;text/markdown;application/json;application/x-yaml;application/toml;text/html;text/css;application/javascript;application/xml;inode/directory;
+StartupWMClass=de.madebymoritz.MoritzEditNeo
+Actions=new-window;dual;
+
+[Desktop Action new-window]
+Name=New Window
+Name[de]=Neues Fenster
+Exec=mzneo --new-window
+
+[Desktop Action dual]
+Name=Two-Folder View
+Name[de]=Zwei-Ordner-Ansicht
+Exec=mzneo --dual
