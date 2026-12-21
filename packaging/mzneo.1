@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: LicenseRef-MOL-1.0
+.TH MZNEO 1 2026-12-21 "MoritzEdit Neo" "PinkStarOS desktop"
+.SH NAME
+mzneo \- MoritzEdit Neo, the graphical code editor of PinkStarOS
+.SH SYNOPSIS
+.B mzneo
+.RI [ options ]
+.RI [ path ...]
+.SH DESCRIPTION
+Opens files and folders in a graphical code editor with editor groups,
+language servers, debugging, tasks, Git, the terminal Komet and the
+two-folder view of MoritzEdit. It needs a Wayland session.
+.SH OPTIONS
+.TP
+.BR \-n ", " \-\-new\-window
+Open a new window.
+.TP
+.BR \-g ", " \-\-goto " \fIfile\fR:\fIline\fR:\fIcolumn\fR"
+Open a file at a position.
+.TP
+.BR \-d ", " \-\-diff " \fIa\fR \fIb\fR"
+Compare two files.
+.TP
+.BR \-m ", " \-\-dual
+Start with the two-folder view.
+.TP
+.BR \-w ", " \-\-wait
+Wait until the files are closed.
+.TP
+.BR \-\-locale " " de | en
+Language of the user interface.
+.TP
+.BR \-v ", " \-\-version
+Show the version.
+.TP
+.BR \-h ", " \-\-help
+Show the usage.
+.SH SEE ALSO
+.BR komet (1),
+.BR git (1)

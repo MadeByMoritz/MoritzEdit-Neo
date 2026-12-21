@@ -77,7 +77,25 @@ mit ihren Tasten ist eingebaut.
 Nicht enthalten sind ein Erweiterungs-Marketplace, Copilot und andere
 KI-Dienste.
 
-## Bauen und installieren
+## Installieren
+
+Auf PinkStarOS und Debian 13 (amd64) mit
+[PinkPkg](https://github.com/MadeByMoritz/PinkPkg):
+
+```sh
+sudo pinkpkg update
+sudo pinkpkg install moritzedit-neo
+```
+
+Ohne PinkPkg: das `.deb` aus dem
+[neuesten Release](https://github.com/MadeByMoritz/MoritzEdit-Neo/releases/latest)
+laden und mit `sudo apt install ./moritzedit-neo_*_amd64.deb` installieren.
+Das Archiv (`.tar.gz`) im selben Release installiert ohne Root nach `~/.local`.
+
+Starten: `mzneo [Ordner oder Dateien]`, `mzneo --dual` startet mit der
+Zwei-Ordner-Ansicht, `mzneo --help` zeigt alle Optionen.
+
+## Selbst bauen
 
 Voraussetzungen: Rust (rustup), ein C-Linker und die Wayland-Bibliotheken:
 
@@ -87,8 +105,8 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev
 PREFIX=/usr/local sudo -E ./install.sh   # systemweit
 ```
 
-Starten: `mzneo [Ordner oder Dateien]`, `mzneo --dual` startet mit der
-Zwei-Ordner-Ansicht, `mzneo --help` zeigt alle Optionen.
+Die Dateien eines Release (`.deb`, Archiv, `SHA256SUMS`) baut
+`packaging/build.sh` nach `dist/`.
 
 ## Aufbau
 

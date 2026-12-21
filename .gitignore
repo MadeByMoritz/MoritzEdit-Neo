@@ -3,4 +3,6 @@
 /dist/*.deb
 /dist/*.msi
 /dist/*.exe
+/dist/*.tar.gz
+/dist/SHA256SUMS
 *.save
