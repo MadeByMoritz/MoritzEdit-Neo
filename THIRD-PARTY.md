@@ -2,7 +2,7 @@
 
 MoritzEdit Neo steht unter der Moritz Open License (MOL 1.0, siehe `LICENSE.md`). Orbit Kit, orbit-i18n und orbit-term sowie die Moritz-Schriften sind eigener Code von Made by Moritz unter derselben Lizenz.
 
-Die folgenden Rust-Crates sind **nicht** im Repository enthalten; Cargo lädt sie beim Bauen von crates.io. Sie stehen unter ihren eigenen Lizenzen.
+Die folgenden Rust-Crates sind **nicht** im Repository enthalten; Cargo lädt sie beim Bauen von crates.io. Sie stehen unter ihren eigenen Lizenzen. Die Lizenztexte stehen in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES); `cargo about generate about.hbs -o THIRD-PARTY-LICENSES` schreibt die Datei nach jeder Änderung an `Cargo.lock` neu.
 
 | Crate | Version | Lizenz | Quelle |
 |---|---|---|---|

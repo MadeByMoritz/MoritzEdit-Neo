@@ -40,11 +40,17 @@ install -Dm644 packaging/$id.desktop "$deb/usr/share/applications/$id.desktop"
 install -Dm644 assets/icons/moritzedit-neo.svg "$deb/usr/share/icons/hicolor/scalable/apps/moritzedit-neo.svg"
 install -Dm644 packaging/mzneo.1 "$deb/usr/share/man/man1/mzneo.1"
 gzip -9n "$deb/usr/share/man/man1/mzneo.1"
-install -Dm644 CHANGELOG.md "$doc/changelog"
-gzip -9n "$doc/changelog"
+install -Dm644 CHANGELOG.md "$doc/CHANGELOG.md"
+gzip -9n "$doc/CHANGELOG.md"
+# What Debian calls the changelog has its own form; the real one is CHANGELOG.md.
+printf 'moritzedit-neo (%s) stable; urgency=medium\n\n  * Release %s, see CHANGELOG.md.gz\n\n -- Moritz Eckhard Nickel <166907943+moritz-eckhard-nickel@users.noreply.github.com>  %s\n' \
+    "$version" "$version" "$(date -R -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}")" |
+    gzip -9n > "$doc/changelog.gz"
 install -Dm644 MOL1.0.txt "$doc/copyright"
 install -Dm644 README.md "$doc/README.md"
 install -Dm644 THIRD-PARTY.md "$doc/THIRD-PARTY.md"
+install -Dm644 THIRD-PARTY-LICENSES "$doc/THIRD-PARTY-LICENSES"
+gzip -9n "$doc/THIRD-PARTY-LICENSES"
 install -d -m755 "$deb/DEBIAN"
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: moritzedit-neo
@@ -74,7 +80,7 @@ name=moritzedit-neo-$version-linux-$cpu
 tree=$work/$name
 install -d -m755 "$tree"
 install -m755 "$bin" packaging/archive/install.sh "$tree/"
-install -m644 README.md THIRD-PARTY.md MOL1.0.txt LICENSE.md \
+install -m644 README.md THIRD-PARTY.md THIRD-PARTY-LICENSES MOL1.0.txt LICENSE.md \
     assets/icons/moritzedit-neo.svg packaging/$id.desktop "$tree/"
 tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 
