@@ -215,7 +215,7 @@ pub fn symbol_icon(kind: u32) -> &'static str {
         10 | 22 => "symbol-enum",
         11 => "symbol-interface",
         14 => "symbol-constant",
-        2 | 3 | 4 => "symbol-module",
+        2..=4 => "symbol-module",
         13 => "symbol-variable",
         15 => "symbol-text",
         _ => "symbol-property",
@@ -234,7 +234,7 @@ pub fn symbol_color(c: &Colors, kind: u32) -> Rgba {
 pub fn completion_icon(c: &Colors, kind: u32) -> (&'static str, Rgba) {
     // LSP CompletionItemKind.
     match kind {
-        2 | 3 | 4 => ("symbol-method", c.accent_soft),
+        2..=4 => ("symbol-method", c.accent_soft),
         5 | 10 => ("symbol-field", c.info),
         6 => ("symbol-variable", c.info),
         7 | 22 => ("symbol-class", c.git_modified),
@@ -2612,11 +2612,9 @@ fn on_dap(wb: &mut Workbench, cx: &mut Cx<'_>, msg: Value) {
                         wb.panel.console.push((kind, l.to_owned()));
                     }
                 }
-                "terminated" | "exited" | "$exited" => {
-                    if wb.debug.session.is_some() {
-                        stop_debug(wb);
-                        wb.status_message(tr("Debugsitzung beendet.").to_owned());
-                    }
+                "terminated" | "exited" | "$exited" if wb.debug.session.is_some() => {
+                    stop_debug(wb);
+                    wb.status_message(tr("Debugsitzung beendet.").to_owned());
                 }
                 _ => {}
             }

@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn porcelain_v2() {
-        let text = "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\01 .M N... 100644 100644 100644 aaa bbb src/main.rs\0? new.txt\0";
+        let text = "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\x001 .M N... 100644 100644 100644 aaa bbb src/main.rs\0? new.txt\0";
         let st = parse_status(Path::new("/r"), text);
         assert_eq!(st.branch, "main");
         assert_eq!((st.ahead, st.behind), (2, 1));

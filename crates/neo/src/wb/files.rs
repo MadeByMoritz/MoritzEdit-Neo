@@ -223,10 +223,9 @@ pub fn open_path(
                     ));
                     return;
                 }
-                if !wb.settings.bool("editor.detectIndentation") {
-                    doc.tab_size = wb.settings.num("editor.tabSize").max(1.0) as usize;
-                    doc.insert_spaces = wb.settings.bool("editor.insertSpaces");
-                } else if crate::text::buffer::detect_indent(&doc.rope).0.is_none() {
+                if !wb.settings.bool("editor.detectIndentation")
+                    || crate::text::buffer::detect_indent(&doc.rope).0.is_none()
+                {
                     doc.tab_size = wb.settings.num("editor.tabSize").max(1.0) as usize;
                     doc.insert_spaces = wb.settings.bool("editor.insertSpaces");
                 }
@@ -617,7 +616,7 @@ pub fn save_as_path(wb: &mut Workbench, cx: &mut Cx<'_>, s: String) {
             set_language_of(wb, id, &lang);
         }
         wb.state.add_recent_file(&p);
-        wb.explorer.invalidate(&[p.clone()]);
+        wb.explorer.invalidate(std::slice::from_ref(&p));
         lsp_ui::did_open(wb, id);
     }
 }
@@ -789,7 +788,8 @@ pub fn autosave_tick(wb: &mut Workbench, cx: &mut Cx<'_>) {
         save_doc(wb, cx, id, false);
     }
     // Hot exit: keep backups of dirty documents.
-    if wb.settings.str("files.hotExit") != "off" && wb.started.elapsed().as_secs() % 5 == 0 {
+    if wb.settings.str("files.hotExit") != "off" && wb.started.elapsed().as_secs().is_multiple_of(5)
+    {
         write_backups(wb);
     }
 }
@@ -1164,9 +1164,10 @@ pub fn join_groups(wb: &mut Workbench) {
     for g in wb.groups.drain(..) {
         all.extend(g.tabs);
     }
-    let mut g = Group::default();
-    g.tabs = all;
-    wb.groups = vec![g];
+    wb.groups = vec![Group {
+        tabs: all,
+        ..Group::default()
+    }];
     wb.group_sizes = vec![1.0];
     wb.active_group = 0;
 }
@@ -1350,7 +1351,7 @@ pub fn finish_inline(wb: &mut Workbench, cx: &mut Cx<'_>, commit: bool) {
             };
             match res {
                 Ok(()) => {
-                    wb.explorer.invalidate(&[p.clone()]);
+                    wb.explorer.invalidate(std::slice::from_ref(&p));
                     wb.explorer.reveal(&p);
                     if e.kind == EditKind::NewFile {
                         open_path(wb, cx, &p, false, None);

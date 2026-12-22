@@ -270,7 +270,7 @@ pub fn guess(text: &str) -> Option<&'static str> {
             None => scores.push((rule.lang, hits * rule.points)),
         }
     }
-    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    scores.sort_by_key(|a| std::cmp::Reverse(a.1));
     let (best, top) = *scores.first()?;
     let second = scores.get(1).map_or(0, |s| s.1);
     // Clearly ahead; TypeScript and C++ contain their smaller siblings, so

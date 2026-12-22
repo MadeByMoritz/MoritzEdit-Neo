@@ -374,7 +374,7 @@ fn open_main(
         });
     });
     rt.on_close(win, move |rt| {
-        let quit = with_rt(rt, win, me, |wb, cx| wb::files::request_quit(wb, cx)).unwrap_or(true);
+        let quit = with_rt(rt, win, me, wb::files::request_quit).unwrap_or(true);
         if quit {
             rt.quit();
         }

@@ -40,7 +40,7 @@ pub fn apply(wb: &mut Workbench, cx: &mut Cx<'_>, e: Edit) {
     changes.sort_by_key(|c| c.start);
     let sels = edit::commit(&mut entry.doc, &before, e);
     view.sels = sels;
-    view.primary = view.sels.len().saturating_sub(1).min(view.primary.max(0));
+    view.primary = view.sels.len().saturating_sub(1).min(view.primary);
     view.reveal(&entry.doc, surround);
     // Snippet tab stops follow the edit.
     if let Some(sn) = view.snippet.as_mut() {

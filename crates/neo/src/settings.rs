@@ -383,13 +383,12 @@ pub struct Settings {
 impl Settings {
     pub fn load(paths: &Paths, folder: Option<&Path>) -> Settings {
         let mut s = Settings::default();
-        match std::fs::read_to_string(paths.settings()) {
-            Ok(text) => match parse_jsonc(&text) {
+        if let Ok(text) = std::fs::read_to_string(paths.settings()) {
+            match parse_jsonc(&text) {
                 Ok(Value::Object(m)) => s.user = m,
                 Ok(_) => {}
                 Err(e) => s.error = Some(e),
-            },
-            Err(_) => {}
+            }
         }
         if let Some(folder) = folder {
             s.load_workspace(folder);

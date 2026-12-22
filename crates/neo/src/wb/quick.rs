@@ -227,7 +227,7 @@ fn filter(all: Vec<Item>, text: &str) -> Vec<Item> {
             Some((s, i))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
@@ -290,15 +290,11 @@ fn command_items(wb: &Workbench, text: &str) -> Vec<Item> {
             let hit = fuzzy(text, &i.label)
                 .or_else(|| fuzzy(text, &i.cmd).map(|(s, _)| (s - 15, Vec::new())))?;
             i.matches = hit.1;
-            let bonus = if history.iter().any(|h| *h == i.cmd) {
-                15
-            } else {
-                0
-            };
+            let bonus = if history.contains(&i.cmd) { 15 } else { 0 };
             Some((hit.0 + bonus, i))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored.into_iter().map(|(_, i)| i).take(300).collect()
 }
 

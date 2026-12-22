@@ -637,7 +637,7 @@ pub fn run(wb: &mut Workbench, cx: &mut Cx<'_>, cmd: &str, args: Option<Value>) 
                 for (i, part) in t.split('\n').enumerate() {
                     if i > 0 {
                         files::guess_languages(wb);
-                        with_edit(wb, cx, |d, s| edit::newline(d, s));
+                        with_edit(wb, cx, edit::newline);
                     }
                     if !part.is_empty() {
                         editor_input::type_text(wb, cx, part);

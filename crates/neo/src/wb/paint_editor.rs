@@ -504,10 +504,8 @@ fn paint_view(
             let a = if line == sl { sc } else { 0 };
             let b = if line == el { ec } else { line_len };
             let (a, b) = (a.max(row.start), b.min(row.end));
-            if b < a || (a == b && !(sl == el && sc == ec)) {
-                if !(sl == el && sc == ec && a == b) {
-                    continue;
-                }
+            if (b < a || (a == b && !(sl == el && sc == ec))) && !(sl == el && sc == ec && a == b) {
+                continue;
             }
             let x0 = x_of(a);
             let x1 = if b > a { x_of(b) } else { x0 + cw };
@@ -639,7 +637,10 @@ fn paint_view(
             if opts.line_numbers != "off" {
                 let n = if opts.line_numbers == "relative" && line != pline {
                     line.abs_diff(pline).to_string()
-                } else if opts.line_numbers == "interval" && line != pline && (line + 1) % 10 != 0 {
+                } else if opts.line_numbers == "interval"
+                    && line != pline
+                    && !(line + 1).is_multiple_of(10)
+                {
                     String::new()
                 } else {
                     (line + 1).to_string()
@@ -1176,9 +1177,7 @@ fn paint_find(p: &mut Painter<'_>, c: &Colors, m: &Metrics, view: &mut TextView)
     );
     draw::tool(p, l.word, "word", l.word.contains(hp), f.opts.whole_word, c);
     draw::tool(p, l.regex, "regex", l.regex.contains(hp), f.opts.regex, c);
-    let count = if f.query.text.is_empty() {
-        tr("Keine Ergebnisse").to_owned()
-    } else if f.matches.is_empty() {
+    let count = if f.query.text.is_empty() || f.matches.is_empty() {
         tr("Keine Ergebnisse").to_owned()
     } else {
         tr!(

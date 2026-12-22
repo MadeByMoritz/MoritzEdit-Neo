@@ -414,10 +414,9 @@ impl TextView {
         let key = (doc.version, wrap_cols, self.fold_gen);
         if self.rows.key == key
             && (self.rows.identity || !self.rows.rows.is_empty() || doc.len_lines() == 0)
+            && self.rows.lines == doc.len_lines()
         {
-            if self.rows.lines == doc.len_lines() {
-                return;
-            }
+            return;
         }
         // Drop folds that no longer fit the document.
         let lines = doc.len_lines();

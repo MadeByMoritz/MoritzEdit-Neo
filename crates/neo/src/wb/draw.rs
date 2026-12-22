@@ -64,6 +64,7 @@ impl Metrics {
 }
 
 /// Text vertically centred on a line of height `h` starting at `y`.
+#[allow(clippy::too_many_arguments)]
 pub fn line_text(
     p: &mut Painter<'_>,
     x: f32,

@@ -367,7 +367,7 @@ pub fn paint(wb: &mut Workbench, p: &mut Painter<'_>) {
             f = s.results.len()
         );
         if s.limited {
-            t.push_str(&tr(" (begrenzt)"));
+            t.push_str(tr(" (begrenzt)"));
         }
         t
     };

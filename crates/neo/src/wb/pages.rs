@@ -1190,7 +1190,7 @@ pub fn paint_md_line(
     l: &MdLine,
     small: bool,
 ) {
-    let base = if small { 16.0 } else { 16.0 };
+    let base = 16.0;
     let mut x = r.x + l.indent as f32 * 16.0;
     match l.kind {
         12 => {

@@ -115,6 +115,8 @@ pub struct DocEntry {
 }
 
 /// What an editor tab shows.
+// Nearly every tab is text, so boxing that variant would only add a hop.
+#[allow(clippy::large_enum_variant)]
 pub enum Content {
     Text(TextView),
     Welcome(pages::WelcomeState),
@@ -790,10 +792,8 @@ impl Workbench {
         if self.context.is_some() {
             return overlay::context_key(self, cx, &k);
         }
-        if self.quick.is_some() {
-            if quick::key(self, cx, &k) {
-                return true;
-            }
+        if self.quick.is_some() && quick::key(self, cx, &k) {
+            return true;
         }
         // Widgets inside the editor that take keys first: find widget,
         // completion list, rename box.

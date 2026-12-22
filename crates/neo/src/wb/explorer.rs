@@ -128,7 +128,7 @@ impl Explorer {
         };
         let key = |n: &str| n.to_lowercase();
         match self.sort.as_str() {
-            "mixed" => items.sort_by(|a, b| key(&a.0).cmp(&key(&b.0))),
+            "mixed" => items.sort_by_key(|a| key(&a.0)),
             "filesFirst" => items.sort_by(|a, b| a.1.cmp(&b.1).then(key(&a.0).cmp(&key(&b.0)))),
             "type" => items.sort_by(|a, b| {
                 b.1.cmp(&a.1)
