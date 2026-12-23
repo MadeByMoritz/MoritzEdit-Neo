@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-MOL-1.0
 # Installiert MoritzEdit Neo für den aktuellen Benutzer
 # (oder systemweit mit PREFIX=/usr/local und sudo).
 set -eu
