@@ -288,6 +288,14 @@ impl Document {
 
     /// Read a file, guessing its encoding.
     pub fn load(path: &Path) -> std::io::Result<Self> {
+        // A device has no end (/dev/zero fills the memory until the system
+        // kills something) and a pipe may never deliver anything.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a device or a pipe, not a file with text",
+            ));
+        }
         let bytes = std::fs::read(path)?;
         let mut d = Self::empty(0);
         let (text, encoding, bom) = decode(&bytes);
@@ -771,6 +779,14 @@ pub fn detect_indent(rope: &Rope) -> (Option<bool>, Option<usize>) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn devices_are_not_loaded_as_text() {
+        // /dev/null stands for all of them; /dev/zero would never end.
+        assert!(Document::load(Path::new("/dev/null")).is_err());
+        assert!(Document::load(Path::new("/dev/zero")).is_err());
+    }
 
     #[test]
     fn edit_undo_redo() {
