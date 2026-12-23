@@ -70,6 +70,13 @@ fn usage() -> String {
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse(std::env::args_os().skip(1))
+}
+
+/// Reads the command line. File names need not be UTF-8 (old archives,
+/// sticks written elsewhere): what is no text is a path and taken as it
+/// is, where `std::env::args` would end the program with a panic.
+fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Args, String> {
     let mut a = Args {
         screenshot: None,
         shot_size: (1400.0, 860.0),
@@ -82,22 +89,30 @@ fn parse_args() -> Result<Args, String> {
         diff: None,
         language: None,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = args.map(|arg| arg.into_string());
     while let Some(arg) = it.next() {
+        let arg = match arg {
+            Ok(text) => text,
+            Err(name) => {
+                a.paths.push(PathBuf::from(name));
+                continue;
+            }
+        };
         match arg.as_str() {
             "-h" | "--help" => return Err(usage()),
             "-v" | "--version" => return Err(format!("MoritzEdit Neo {VERSION}")),
             "-n" | "--new-window" => a.new_window = true,
             "-r" | "--reuse-window" => {}
             "-m" | "--dual" => a.dual = true,
-            "--screenshot" => a.screenshot = it.next().map(PathBuf::from),
+            "--screenshot" => a.screenshot = it.next().map(path),
             "--size" => {
-                if let Some((w, h)) = it.next().as_deref().and_then(|s| s.split_once('x')) {
+                let size = it.next().and_then(Result::ok);
+                if let Some((w, h)) = size.as_deref().and_then(|s| s.split_once('x')) {
                     a.shot_size = (w.parse().unwrap_or(1400.0), h.parse().unwrap_or(860.0));
                 }
             }
             "--run" => {
-                if let Some(c) = it.next() {
+                if let Some(Ok(c)) = it.next() {
                     a.shot_commands.push(c);
                 }
             }
@@ -107,10 +122,10 @@ fn parse_args() -> Result<Args, String> {
                 let (Some(x), Some(y)) = (it.next(), it.next()) else {
                     return Err(usage());
                 };
-                a.diff = Some((PathBuf::from(x), PathBuf::from(y)));
+                a.diff = Some((path(x), path(y)));
             }
             "--locale" => {
-                a.language = match it.next().as_deref() {
+                a.language = match it.next().and_then(Result::ok).as_deref() {
                     Some("en") => Some(Language::English),
                     Some("de") => Some(Language::German),
                     _ => return Err(usage()),
@@ -121,6 +136,14 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+/// An argument that names a file, text or not.
+fn path(arg: Result<String, std::ffi::OsString>) -> PathBuf {
+    match arg {
+        Ok(text) => PathBuf::from(text),
+        Err(name) => PathBuf::from(name),
+    }
 }
 
 fn main() {
@@ -492,5 +515,40 @@ mod catalog_tests {
     fn english_catalog_is_complete() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         orbit_i18n::check::assert_complete(&src, super::CATALOG_EN);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn words(args: &[&str]) -> Result<Args, String> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn options_and_paths() {
+        let a =
+            words(&["-m", "--locale", "en", "a.txt", "b/c.rs"]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(a.dual && a.language == Some(Language::English));
+        assert_eq!(a.paths, [PathBuf::from("a.txt"), PathBuf::from("b/c.rs")]);
+        let d = words(&["-d", "x", "y"]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(d.diff, Some((PathBuf::from("x"), PathBuf::from("y"))));
+        assert!(words(&["--nope"]).is_err());
+        assert!(words(&["-d", "x"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf8_is_a_path() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        // "Grüße.txt" as Latin-1.
+        let name = OsString::from_vec(b"Gr\xfc\xdfe.txt".to_vec());
+        let a = parse([OsString::from("-n"), name.clone()].into_iter())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(a.new_window);
+        assert_eq!(a.paths.len(), 1);
+        assert_eq!(a.paths[0].as_os_str().as_bytes(), name.as_bytes());
     }
 }
